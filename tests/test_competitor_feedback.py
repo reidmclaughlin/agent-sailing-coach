@@ -472,8 +472,8 @@ def test_renderer_renders_competitor_feedback_for_end_of_day_and_pre_day(tmp_pat
     eod_md = eod_paths["md"].read_text(encoding="utf-8")
     assert "../feedback/day2-feedback-velvethammer.md" in eod_md
     expected_md_order = [
-        "## Standings & Race Results Recap",
         "## Race Day Summary",
+        "## Standings & Race Results Recap",
         "## Competitor Feedback & On-Water Debrief (Day 2)",
         "## Competitor Debrief Notes",
         "## Next-Day Preview & Lookahead",
@@ -490,8 +490,8 @@ def test_renderer_renders_competitor_feedback_for_end_of_day_and_pre_day(tmp_pat
     assert "../feedback/day2-feedback-velvethammer.md" in eod_html
     assert "1 Submission" in eod_html
     expected_html_order = [
-        "<h2>Standings &amp; Race Results Recap</h2>",
         "<h2>Race Day Summary</h2>",
+        "<h2>Standings &amp; Race Results Recap</h2>",
         "Competitor Feedback &amp; On-Water Debrief",
         'id="competitor-debrief-notes"',
         "<h2>Next-Day Preview &amp; Lookahead</h2>",

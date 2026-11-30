@@ -502,9 +502,7 @@
     </nav>
     {% endif %}
 
-    {% if briefing.phase != "end_of_day" %}
     {{ render_summary_card(briefing) }}
-    {% endif %}
 
     {% if briefing.weather_briefing and briefing.weather_briefing.alerts %}
     <div class="alert alert-danger">
@@ -774,7 +772,7 @@
 
     {% macro render_standings_recap(briefing) %}
     {% if briefing.results_recap %}
-    <section class="card">
+    <section class="card" id="standings-recap">
       <h2>Standings &amp; Race Results Recap</h2>
       {% for div in briefing.results_recap %}
       <div class="division-card">
@@ -783,8 +781,17 @@
           <span class="badge">{{ div.boats_count }} boats</span>
           <span class="badge">{{ div.races_completed }} race(s)</span>
         </h3>
-        {% if div.highlighted_boat_summary %}
-        <div class="highlight-box"><strong>Target Boat:</strong> {{ div.highlighted_boat_summary }}</div>
+        {% if div.highlighted_boat_summary or div.target_boat_day_impact %}
+        <div class="highlight-box">
+          {% if div.highlighted_boat_summary %}
+          <div><strong>Target Boat:</strong> {{ div.highlighted_boat_summary }}</div>
+          {% endif %}
+          {% if div.target_boat_day_impact %}
+          <div style="{% if div.highlighted_boat_summary %}margin-top: 0.4rem; padding-top: 0.4rem; border-top: 1px solid rgba(5, 150, 105, 0.25);{% endif %}">
+            <strong>Today&apos;s Impact on {{ briefing.boat_name_focus or "Target Boat" }}:</strong> {{ div.target_boat_day_impact }}
+          </div>
+          {% endif %}
+        </div>
         {% endif %}
         {% if div.top_boats %}
         <ul>
@@ -793,8 +800,34 @@
           {% endfor %}
         </ul>
         {% endif %}
+        {% if div.race_by_race_impact %}
+        <div style="margin-top: 0.85rem;">
+          <h3 style="margin-bottom: 0.5rem;">Race-by-Race Impact on Overall Standings</h3>
+          <div class="logistics-grid">
+            {% for note in div.race_by_race_impact %}
+            <div class="logistics-box" style="background: #ffffff;">
+              <h3 style="margin-bottom: 0.35rem;">
+                <span class="badge" style="background: #e0f2fe; color: #0369a1;">{{ note.race_label }}</span>
+              </h3>
+              {% if note.target_boat_impact %}
+              <div class="highlight-box" style="margin: 0.25rem 0 0; font-size: 0.9rem;">
+                <strong>{{ briefing.boat_name_focus or "Target Boat" }} Impact:</strong> {{ note.target_boat_impact }}
+              </div>
+              {% if note.overall_impact %}
+              <p style="margin: 0.5rem 0 0; font-size: 0.88rem; color: var(--muted);">
+                <strong>Fleet &amp; Rival Context:</strong> {{ note.overall_impact }}
+              </p>
+              {% endif %}
+              {% else %}
+              <p style="margin: 0.2rem 0 0; font-size: 0.92rem;">{{ note.overall_impact }}</p>
+              {% endif %}
+            </div>
+            {% endfor %}
+          </div>
+        </div>
+        {% endif %}
         {% if div.key_takeaways %}
-        <p style="margin: 0.45rem 0 0; color: var(--muted);">{{ div.key_takeaways }}</p>
+        <p style="margin: 0.55rem 0 0; color: var(--muted);">{{ div.key_takeaways }}</p>
         {% endif %}
       </div>
       {% endfor %}
@@ -1272,6 +1305,54 @@
     {% endif %}
     {% endmacro %}
 
+    {% macro render_strategic_considerations(briefing) %}
+    {% if briefing.phase == "pre_day" and briefing.strategic_considerations %}
+    {% set sc = briefing.strategic_considerations %}
+    {% if sc.coach_overview or sc.weather_strategy or sc.boats_to_watch %}
+    <section class="card" id="strategic-considerations">
+      <h2>
+        Strategic Considerations
+        <span class="badge" style="background: #e0f2fe; color: #0369a1;">Coach&apos;s Brief</span>
+      </h2>
+      {% if sc.coach_overview %}
+      <p>{{ sc.coach_overview }}</p>
+      {% endif %}
+      {% if sc.weather_strategy %}
+      <div class="logistics-box" style="margin-bottom: {% if sc.boats_to_watch %}0.95rem{% else %}0{% endif %};">
+        <h3>Weather &amp; Tactical Strategy</h3>
+        <ul>
+          {% for item in sc.weather_strategy %}
+          <li>{{ item }}</li>
+          {% endfor %}
+        </ul>
+      </div>
+      {% endif %}
+      {% if sc.boats_to_watch %}
+      <h3 style="margin-bottom: 0.5rem;">Boats to Watch on the Water</h3>
+      <div class="logistics-grid">
+        {% for btw in sc.boats_to_watch %}
+        <div class="logistics-box" style="border-left: 4px solid var(--ocean); background: #fafcff;">
+          <h3 style="margin-bottom: 0.3rem;">
+            {{ btw.boat_name }}
+            {% if btw.watch_category %}
+            <span class="badge" style="background: #e0f2fe; color: #0369a1; margin-left: 0.25rem;">{{ btw.watch_category }}</span>
+            {% endif %}
+          </h3>
+          {% if btw.standing_or_context %}
+          <p style="margin: 0 0 0.4rem; font-size: 0.86rem; color: var(--muted);"><strong>Context:</strong> {{ btw.standing_or_context }}</p>
+          {% endif %}
+          {% if btw.tactical_guidance %}
+          <p style="margin: 0; font-size: 0.92rem;">{{ btw.tactical_guidance }}</p>
+          {% endif %}
+        </div>
+        {% endfor %}
+      </div>
+      {% endif %}
+    </section>
+    {% endif %}
+    {% endif %}
+    {% endmacro %}
+
     {% macro render_previous_day_summary(briefing) %}
     {% if briefing.previous_day_summary or briefing.results_recap %}
     <section class="card">
@@ -1335,9 +1416,9 @@
     {% endmacro %}
 
     {% if briefing.phase == "end_of_day" %}
-      {# Post-race section order:
-         1. Standings & Race Results Recap
-         2. Race Day Summary
+      {# Post-race section order (Race Day Summary rendered first below top page-tabs):
+         1. Race Day Summary (rendered directly below top page-tabs)
+         2. Standings & Race Results Recap
          3. Competitor Feedback & On-Water Debrief
          4. Competitor Debrief Notes
          5. Next-Day Preview & Lookahead (+ optional Weather/Tide lookaheads)
@@ -1345,7 +1426,6 @@
          7. Racer Action Checklist
          8. Multi-Day Racing Schedule #}
       {{ render_standings_recap(briefing) }}
-      {{ render_summary_card(briefing) }}
       {% if briefing.competitor_feedback %}
       {{ render_competitor_feedback(briefing.competitor_feedback, briefing.phase, include_notes=false) }}
       {{ render_competitor_debrief_notes_section(briefing.competitor_feedback) }}
@@ -1365,14 +1445,16 @@
          4. Race Day Forecast (Weather)
          5. Tactical Tide & Current Brief
          6. Boat Setup & Tuning
-         7. Previous Day Summary (+ Prior-Day Competitor Feedback & Lessons Learned)
-         8. Racer Action Checklist
-         9. Next-Day Preview & Lookahead
-         10. Race Logistics for Planning
-         11. Multi-Day Racing Schedule #}
+         7. Strategic Considerations (Coach's Brief: Weather Strategy & Boats to Watch)
+         8. Previous Day Summary (+ Prior-Day Competitor Feedback & Lessons Learned)
+         9. Racer Action Checklist
+         10. Next-Day Preview & Lookahead
+         11. Race Logistics for Planning
+         12. Multi-Day Racing Schedule #}
       {{ render_amendment_alerts(briefing) }}
       {{ render_weather_and_tides(briefing) }}
       {{ render_boat_setup(briefing) }}
+      {{ render_strategic_considerations(briefing) }}
       {{ render_previous_day_summary(briefing) }}
       {% if briefing.competitor_feedback %}
       {{ render_competitor_feedback(briefing.competitor_feedback, briefing.phase, include_notes=true) }}

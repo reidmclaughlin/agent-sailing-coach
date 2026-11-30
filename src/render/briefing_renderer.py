@@ -193,14 +193,28 @@ def _render_competitor_debrief_notes_markdown(
 def _render_results_recap_markdown(briefing: RegattaBriefing) -> list[str]:
     if not briefing.results_recap:
         return []
+    boat_label = briefing.boat_name_focus or "Target Boat"
     lines: list[str] = ["## Standings & Race Results Recap", ""]
     for div in briefing.results_recap:
         lines.append(f"### {div.division} ({div.boats_count} boats, {div.races_completed} race(s))")
         if div.highlighted_boat_summary:
             lines.append(f"- **Target Boat:** {div.highlighted_boat_summary}")
+        if div.target_boat_day_impact:
+            lines.append(f"- **Today's Impact on {boat_label}:** {div.target_boat_day_impact}")
         for b in div.top_boats:
             lines.append(f"- {b}")
+        if div.race_by_race_impact:
+            lines.extend(["", "#### Race-by-Race Impact on Overall Standings", ""])
+            for note in div.race_by_race_impact:
+                if note.target_boat_impact:
+                    lines.append(f"- **{note.race_label} — {boat_label} Impact:** {note.target_boat_impact}")
+                    if note.overall_impact:
+                        lines.append(f"  - *Fleet & Rival Context:* {note.overall_impact}")
+                else:
+                    lines.append(f"- **{note.race_label}:** {note.overall_impact}")
         if div.key_takeaways:
+            if div.race_by_race_impact:
+                lines.append("")
             lines.append(f"- *Takeaway:* {div.key_takeaways}")
         lines.append("")
     return lines
@@ -606,6 +620,34 @@ def _render_boat_setup_markdown(briefing: RegattaBriefing) -> list[str]:
     return lines
 
 
+def _render_strategic_considerations_markdown(briefing: RegattaBriefing) -> list[str]:
+    if briefing.phase != "pre_day" or not briefing.strategic_considerations:
+        return []
+    sc = briefing.strategic_considerations
+    if not (sc.coach_overview or sc.weather_strategy or sc.boats_to_watch):
+        return []
+
+    lines: list[str] = ["## Strategic Considerations", ""]
+    if sc.coach_overview:
+        lines.extend([sc.coach_overview, ""])
+    if sc.weather_strategy:
+        lines.extend(["### Weather & Tactical Strategy", ""])
+        for item in sc.weather_strategy:
+            lines.append(f"- {item}")
+        lines.append("")
+    if sc.boats_to_watch:
+        lines.extend(["### Boats to Watch on the Water", ""])
+        for btw in sc.boats_to_watch:
+            cat_tag = f" *({btw.watch_category})*" if btw.watch_category else ""
+            lines.append(f"- **{btw.boat_name}**{cat_tag}")
+            if btw.standing_or_context:
+                lines.append(f"  - *Context:* {btw.standing_or_context}")
+            if btw.tactical_guidance:
+                lines.append(f"  - *Coach Guidance:* {btw.tactical_guidance}")
+        lines.append("")
+    return lines
+
+
 def render_briefing_markdown(
     briefing: RegattaBriefing,
     *,
@@ -645,10 +687,10 @@ def render_briefing_markdown(
 
     if briefing.phase == "end_of_day":
         lines.append("")
-        # 1. Standings & Race Results Recap
-        lines.extend(_render_results_recap_markdown(briefing))
-        # 2. Race Day Summary
+        # 1. Race Day Summary
         lines.extend(["## Race Day Summary", "", briefing.executive_summary, ""])
+        # 2. Standings & Race Results Recap
+        lines.extend(_render_results_recap_markdown(briefing))
         # 3. Competitor Feedback & On-Water Debrief
         if briefing.competitor_feedback:
             lines.extend(
@@ -729,6 +771,7 @@ def render_briefing_markdown(
     lines.extend(_render_weather_markdown(briefing))
     lines.extend(_render_tidal_markdown(briefing))
     lines.extend(_render_boat_setup_markdown(briefing))
+    lines.extend(_render_strategic_considerations_markdown(briefing))
 
     if briefing.action_items:
         lines.extend(["## Racer Action Checklist", ""])

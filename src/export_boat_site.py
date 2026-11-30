@@ -219,6 +219,44 @@ def collect_boat_briefings(
     return display_name, collected
 
 
+def collect_shared_briefings(
+    regattas_dir: Path,
+    *,
+    regatta_id: str | None = None,
+) -> list[tuple[Path, str, RegattaBriefing]]:
+    """Collect strictly boat-agnostic (shared/generic) briefings from root `briefings/*.json`.
+
+    Never enters per-boat subfolders (`briefings/<boat_slug>/`) and strictly excludes any root
+    briefing with a `boat_name_focus`, `competitor_feedback`, or `boat_setup_briefing` so
+    private boat data can never leak into a shared regatta site.
+    """
+    collected: list[tuple[Path, str, RegattaBriefing]] = []
+    if not regattas_dir.exists():
+        return collected
+
+    for regatta_dir in sorted(regattas_dir.iterdir()):
+        if not regatta_dir.is_dir():
+            continue
+        briefings_dir = regatta_dir / "briefings"
+        if not briefings_dir.is_dir():
+            continue
+
+        for jf in sorted(briefings_dir.glob("*.json")):
+            try:
+                briefing = RegattaBriefing.model_validate_json(jf.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            if regatta_id and briefing.regatta_id != regatta_id.strip():
+                continue
+            if (briefing.boat_name_focus or "").strip():
+                continue
+            if briefing.competitor_feedback is not None or briefing.boat_setup_briefing is not None:
+                continue
+            collected.append((regatta_dir, jf.stem, briefing))
+
+    return collected
+
+
 def _copy_if_within(src_root: Path, rel_path: str, dst_root: Path) -> tuple[bool, str]:
     """Copy a relative file strictly inside `src_root` to matching relative path under `dst_root`."""
     cleaned = rel_path.strip().lstrip("/")
@@ -357,6 +395,76 @@ def export_boat_bundle(
     )
 
 
+def export_shared_bundle(
+    regattas_dir: Path,
+    output_dir: Path,
+    *,
+    regatta_id: str | None = None,
+    project_name: str = "regatta-briefings",
+    site_title: str | None = None,
+    branch: str = "main",
+    clean: bool = True,
+) -> BoatSiteExportResult:
+    """Build an isolated static web bundle containing ONLY generic (boat-agnostic) regatta briefings."""
+    items = collect_shared_briefings(regattas_dir, regatta_id=regatta_id)
+    if not items:
+        id_hint = f" for regatta_id='{regatta_id}'" if regatta_id else ""
+        raise ValueError(
+            f"No generic (boat-agnostic) briefings found{id_hint} in {regattas_dir}. "
+            "Generate briefings for a regattas.csv row with a blank boat_name first."
+        )
+
+    eff_project = cloudflare_project_name(project_name, suffix="")
+    eff_branch = branch or "main"
+    eff_url = f"https://{eff_project}.pages.dev"
+    bundle_dir = output_dir / eff_project
+    if clean and bundle_dir.exists():
+        shutil.rmtree(bundle_dir)
+    bundle_dir.mkdir(parents=True, exist_ok=True)
+
+    missing_assets: list[str] = []
+    seen_regattas: set[str] = set()
+    regatta_names: list[str] = []
+    for src_regatta_dir, stem, briefing in items:
+        dst_regatta_dir = bundle_dir / src_regatta_dir.name
+        dst_briefings_dir = dst_regatta_dir / "briefings"
+        seen_regattas.add(src_regatta_dir.name)
+        if briefing.regatta_name and briefing.regatta_name not in regatta_names:
+            regatta_names.append(briefing.regatta_name)
+
+        missing_assets.extend(_copy_referenced_assets(briefing, src_regatta_dir, dst_regatta_dir))
+        write_briefing_outputs(briefing, dst_briefings_dir, stem=stem, boat_slug=None)
+
+    display_title = (
+        site_title
+        or (f"{regatta_names[0]} — Regatta Briefings" if len(regatta_names) == 1 else "Sailing Regatta Briefings")
+    )
+    write_master_hub(
+        bundle_dir,
+        title=display_title,
+        subtitle="Race briefings, weather timelines, tides & currents, and course diagrams",
+    )
+    (bundle_dir / "robots.txt").write_text(_ROBOTS_TXT, encoding="utf-8")
+    (bundle_dir / "_headers").write_text(_CLOUDFLARE_HEADERS, encoding="utf-8")
+
+    files = [p for p in bundle_dir.rglob("*") if p.is_file()]
+    total_bytes = sum(p.stat().st_size for p in files)
+
+    return BoatSiteExportResult(
+        boat_slug=eff_project,
+        boat_name=display_title,
+        bundle_dir=bundle_dir,
+        project_name=eff_project,
+        branch=eff_branch,
+        production_url=eff_url,
+        regattas_count=len(seen_regattas),
+        briefings_count=len(items),
+        files_count=len(files),
+        total_bytes=total_bytes,
+        missing_assets=sorted(set(missing_assets)),
+    )
+
+
 def deploy_to_cloudflare_pages(result: BoatSiteExportResult) -> int:
     """Deploy an exported static bundle to Cloudflare Pages production branch using `npx wrangler`."""
     cmd = [
@@ -419,6 +527,16 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Optional regatta_id filter (e.g., '50577').",
     )
     parser.add_argument(
+        "--shared",
+        action="store_true",
+        help="Export a standalone generic (boat-agnostic) regatta site containing only shared briefings (excludes all boat-specific briefings).",
+    )
+    parser.add_argument(
+        "--site-title",
+        default=None,
+        help="Optional custom hub title when exporting a --shared site.",
+    )
+    parser.add_argument(
         "--include-shared",
         action="store_true",
         help="Also include boat-agnostic regatta briefings (e.g., pre_regatta) that contain no private feedback or tuning.",
@@ -458,52 +576,73 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_arg_parser()
     args = parser.parse_args(argv)
 
-    discovered = discover_exportable_boats(args.regattas_dir)
-    if args.boat_name:
-        target_slug = boat_folder_slug(args.boat_name)
-        target_norm = normalize_alnum(args.boat_name)
-        matches = [
-            (slug, name)
-            for slug, name in discovered
-            if slug == target_slug or normalize_alnum(name) == target_norm
-        ]
-        targets = matches or [(target_slug, args.boat_name.strip())]
-    else:
-        targets = discovered
-
-    if not targets:
-        console.print(
-            f"[red]No boat-specific briefings found under {args.regattas_dir}.[/red]"
+    if args.shared:
+        if args.boat_name:
+            console.print("[red]--shared cannot be combined with --boat-name.[/red]")
+            return 1
+        eff_project = args.project_name or (
+            f"regatta-{args.regatta_id}-briefings" if args.regatta_id else "regatta-briefings"
         )
-        return 1
-
-    if args.project_name and len(targets) > 1:
-        console.print(
-            "[red]--project-name can only be used when exporting a single boat (--boat-name).[/red]"
-        )
-        return 1
-
-    results: list[BoatSiteExportResult] = []
-    for slug, name in targets:
         try:
-            res = export_boat_bundle(
+            res = export_shared_bundle(
                 args.regattas_dir,
                 args.output_dir,
-                slug,
-                boat_name_hint=name,
-                boats_dir=args.boats_dir,
                 regatta_id=args.regatta_id,
-                include_shared=args.include_shared,
-                project_name=args.project_name,
-                branch=args.branch,
-                project_suffix=args.project_suffix,
+                project_name=eff_project,
+                site_title=args.site_title,
+                branch=args.branch or "main",
             )
-            results.append(res)
         except ValueError as exc:
-            console.print(f"[yellow]Skipping {name}: {exc}[/yellow]")
+            console.print(f"[red]{exc}[/red]")
+            return 1
+        results = [res]
+    else:
+        discovered = discover_exportable_boats(args.regattas_dir)
+        if args.boat_name:
+            target_slug = boat_folder_slug(args.boat_name)
+            target_norm = normalize_alnum(args.boat_name)
+            matches = [
+                (slug, name)
+                for slug, name in discovered
+                if slug == target_slug or normalize_alnum(name) == target_norm
+            ]
+            targets = matches or [(target_slug, args.boat_name.strip())]
+        else:
+            targets = discovered
 
-    if not results:
-        return 1
+        if not targets:
+            console.print(
+                f"[red]No boat-specific briefings found under {args.regattas_dir}.[/red]"
+            )
+            return 1
+
+        if args.project_name and len(targets) > 1:
+            console.print(
+                "[red]--project-name can only be used when exporting a single boat (--boat-name).[/red]"
+            )
+            return 1
+
+        results = []
+        for slug, name in targets:
+            try:
+                res = export_boat_bundle(
+                    args.regattas_dir,
+                    args.output_dir,
+                    slug,
+                    boat_name_hint=name,
+                    boats_dir=args.boats_dir,
+                    regatta_id=args.regatta_id,
+                    include_shared=args.include_shared,
+                    project_name=args.project_name,
+                    branch=args.branch,
+                    project_suffix=args.project_suffix,
+                )
+                results.append(res)
+            except ValueError as exc:
+                console.print(f"[yellow]Skipping {name}: {exc}[/yellow]")
+
+        if not results:
+            return 1
 
     table = Table(title="Exported Per-Boat Static Bundles")
     table.add_column("Boat", style="bold cyan")

@@ -127,24 +127,42 @@ class LogisticsChecklist(BaseModel):
     )
 
 
-class DivisionStandingSummary(BaseModel):
-    """Concise standings recap for a single class or division."""
+class RaceImpactNote(BaseModel):
+    """Per-race standings impact."""
 
-    division: str = Field(description="Division or class name (e.g., J/105).")
-    boats_count: int = Field(default=0, description="Number of boats scored in this division.")
-    races_completed: int = Field(default=0, description="Number of races completed so far.")
-    top_boats: list[str] = Field(
-        default_factory=list,
-        description="Top 3-5 boats formatted concisely (e.g., '1. Patriot (Ray Wulff) - 7.0 pts').",
-    )
-    highlighted_boat_summary: str | None = Field(
-        default=None,
-        description="Specific position, score, and race finishes for the user's target boat if specified.",
-    )
-    key_takeaways: str = Field(
-        default="",
-        description="Brief narrative on tight battles, throwout impact, or notable race results.",
-    )
+    race_label: str
+    overall_impact: str
+    target_boat_impact: str | None = None
+
+
+class DivisionStandingSummary(BaseModel):
+    """Standings recap for one division."""
+
+    division: str
+    boats_count: int = 0
+    races_completed: int = 0
+    top_boats: list[str] = Field(default_factory=list)
+    highlighted_boat_summary: str | None = None
+    target_boat_day_impact: str | None = None
+    race_by_race_impact: list[RaceImpactNote] = Field(default_factory=list)
+    key_takeaways: str = ""
+
+
+class BoatToWatch(BaseModel):
+    """Competitor boat to watch on the water."""
+
+    boat_name: str
+    standing_or_context: str = ""
+    watch_category: str = ""
+    tactical_guidance: str
+
+
+class StrategicConsiderations(BaseModel):
+    """Pre-race coach strategy (weather + boats to watch)."""
+
+    coach_overview: str = ""
+    weather_strategy: list[str] = Field(default_factory=list)
+    boats_to_watch: list[BoatToWatch] = Field(default_factory=list)
 
 
 class FleetSummary(BaseModel):
@@ -594,55 +612,22 @@ class CompetitorFeedbackSection(BaseModel):
 
 
 class CompetitorFeedbackDraft(BaseModel):
-    """Slim Stage 2 LLM schema for competitor feedback (deterministic counts/files/scope attached in Python)."""
+    """Slim Stage 2 LLM schema for competitor feedback."""
 
-    summary: str = Field(
-        default="",
-        description="Concise synthesis tying competitor on-water observations to official standings and tactical priorities.",
-    )
-    observed_conditions: list[str] = Field(
-        default_factory=list,
-        description="Consolidated on-water wind, shift, puff, current, and local course observations.",
-    )
-    tactical_and_execution_themes: list[str] = Field(
-        default_factory=list,
-        description="Synthesized themes across starts, line bias, upwind/downwind lanes, trim, boat speed, and traffic.",
-    )
-    coaching_recommendations: list[str] = Field(
-        default_factory=list,
-        description="Actionable coaching adjustments and priorities to carry into the next/upcoming race day.",
-    )
-    competitor_notes: list[CompetitorFeedbackNote] = Field(
-        default_factory=list,
-        description="Attributed per-boat / per-day debrief entries.",
-    )
+    summary: str = ""
+    observed_conditions: list[str] = Field(default_factory=list)
+    tactical_and_execution_themes: list[str] = Field(default_factory=list)
+    coaching_recommendations: list[str] = Field(default_factory=list)
+    competitor_notes: list[CompetitorFeedbackNote] = Field(default_factory=list)
 
 
 class BoatSetupCommentaryDraft(BaseModel):
-    """Slim Stage 2 LLM schema for boat setup & tuning commentary (deterministic guide data attached in Python)."""
+    """Slim Stage 2 LLM schema for boat setup commentary."""
 
-    setup_headline: str = Field(
-        default="",
-        description=(
-            "2-3 sentence dock-out setup call synthesizing the matched tuning guide wind band, "
-            "wind-driven sail/batten choice, wind trend/gust pattern, and boat-specific notes."
-        ),
-    )
-    dock_out_rig_plan: list[str] = Field(
-        default_factory=list,
-        description="3-5 concrete dock-side rig, shroud tension/turns, batten, halyard, and base setup items.",
-    )
-    on_water_transition_plan: list[str] = Field(
-        default_factory=list,
-        description=(
-            "3-5 concrete on-water adjustments for the forecast wind patterns (building/dying breeze, "
-            "puffs/lulls, directional shifts, sail-crossover checks, and sea-state/current chop)."
-        ),
-    )
-    sail_and_crew_setup: list[str] = Field(
-        default_factory=list,
-        description="3-5 concrete mainsail, jib, spinnaker/downwind, sail-selection, and crew weight highlights.",
-    )
+    setup_headline: str = ""
+    dock_out_rig_plan: list[str] = Field(default_factory=list)
+    on_water_transition_plan: list[str] = Field(default_factory=list)
+    sail_and_crew_setup: list[str] = Field(default_factory=list)
 
 
 class BoatSetupBriefing(BaseModel):
@@ -779,6 +764,13 @@ class RegattaBriefing(BaseModel):
         default=None,
         description="Pre-race boat setup & tuning recommendations matched from the linked boat's tuning guide and wind forecast.",
     )
+    strategic_considerations: StrategicConsiderations | None = Field(
+        default=None,
+        description=(
+            "Coach-authored pre-race strategic considerations (weather tactical strategy and boats to watch "
+            "on the water; populated for pre_day briefings only)."
+        ),
+    )
     next_day_logistics: LogisticsChecklist = Field(
         description="Structured racer logistics for the upcoming race day (or regatta preparation)."
     )
@@ -825,16 +817,10 @@ class CourseInfoDraft(BaseModel):
 
 
 class WeatherCommentaryDraft(BaseModel):
-    """Slim LLM-authored weather commentary (15-min telemetry & alerts are attached deterministically in Python)."""
+    """Slim Stage 2 LLM schema for weather commentary."""
 
-    headline_summary: str = Field(
-        default="",
-        description="2-3 sentence sailing weather overview synthesizing wind range/trend, shifts, temp, visibility, and gear calls.",
-    )
-    tactical_notes: list[str] = Field(
-        default_factory=list,
-        description="3-5 concise sailing/tactical weather takeaways (sail selection, shifts, gusts, visibility, crew gear).",
-    )
+    headline_summary: str = ""
+    tactical_notes: list[str] = Field(default_factory=list)
 
 
 class RegattaBriefingSynthesis(BaseModel):
@@ -865,6 +851,7 @@ class RegattaBriefingSynthesis(BaseModel):
     weather_commentary: WeatherCommentaryDraft | None = None
     tidal_tactical_analysis: TacticalTideCurrentAnalysis | None = None
     boat_setup_commentary: BoatSetupCommentaryDraft | None = None
+    strategic_considerations: StrategicConsiderations | None = None
     next_day_logistics: LogisticsChecklist
     action_items: list[str] = Field(default_factory=list)
     results_recap: list[DivisionStandingSummary] = Field(default_factory=list)
@@ -918,6 +905,11 @@ class RegattaBriefingSynthesis(BaseModel):
             weather_briefing=None,
             tidal_current_briefing=None,
             boat_setup_briefing=None,
+            strategic_considerations=(
+                self.strategic_considerations.model_copy(deep=True)
+                if self.strategic_considerations is not None
+                else None
+            ),
             next_day_logistics=self.next_day_logistics,
             action_items=list(self.action_items),
             results_recap=list(self.results_recap),

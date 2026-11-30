@@ -1170,6 +1170,39 @@ def test_yachtscoring_saved_html_results_with_throwout_and_no_scraping(tmp_path:
     assert "Total" not in div_sliced["headers"]
 
 
+def test_select_regattas_shared_only_and_cli_validation(tmp_path: Path):
+    from src.morning_briefing import main as mb_main, select_regattas_for_run
+
+    rows = [
+        RegattaInput(regatta_id="50577", name="AYC Frostbite", boat_class="J/105", boat_name="Velvet Hammer"),
+        RegattaInput(regatta_id="50577", name="AYC Frostbite", boat_class="J/105", boat_name="Dragonfly"),
+        RegattaInput(regatta_id="50577", name="AYC Frostbite", boat_class=None, boat_name=None),
+        RegattaInput(regatta_id="viper-1", name="Viper Winter", provider="manual", boat_class="Viper", boat_name=None),
+    ]
+
+    # --shared-only with --regatta-id selects ONLY the blank-boat row for 50577
+    sel = select_regattas_for_run(rows, regatta_id="50577", shared_only=True)
+    assert len(sel) == 1
+    assert sel[0].regatta_id == "50577"
+    assert sel[0].boat_name is None
+    assert sel[0].boat_class is None
+
+    # --shared-only across all regattas selects both blank-boat rows
+    sel_all = select_regattas_for_run(rows, shared_only=True)
+    assert [r.regatta_id for r in sel_all] == ["50577", "viper-1"]
+
+    # CLI rejects --shared-only combined with --boat-name
+    csv_path = tmp_path / "regattas.csv"
+    csv_path.write_text(
+        "regatta_id,name,provider,url,boat_class,boat_name\n"
+        "50577,AYC Frostbite,yachtscoring,,,\n",
+        encoding="utf-8",
+    )
+    rc = mb_main(["--input", str(csv_path), "--shared-only", "--boat-name", "Dragonfly"])
+    assert rc == 1
+
+
+
 
 
 

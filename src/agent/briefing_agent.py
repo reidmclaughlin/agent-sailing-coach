@@ -28,6 +28,7 @@ from src.models.briefing import (
     CourseInfo,
     LogisticsChecklist,
     RaceDaySchedule,
+    RaceImpactNote,
     RegattaBriefing,
     RegattaBriefingSynthesis,
     RegattaScheduleExtraction,
@@ -39,6 +40,7 @@ from src.models.regatta import RegattaInput
 from src.providers.base import RegattaProvider
 from src.tools.boats import (
     DEFAULT_BOATS_DIR,
+    boat_folder_slug,
     resolve_boat_config,
     resolve_tuning_guide_pdf_path,
 )
@@ -47,7 +49,7 @@ from src.tools.documents import extract_course_diagram_images
 from src.tools.feedback import load_feedback_for_briefing
 from src.tools.fleet import filter_fleet_entries_for_briefing
 from src.tools.noaa_tides import get_tidal_current_brief as fetch_noaa_tidal_current_brief
-from src.tools.results import filter_results_for_briefing
+from src.tools.results import _normalize_class_key, filter_results_for_briefing
 from src.tools.tuning import (
     extract_tuning_guide_profile,
     match_tuning_guide_to_forecast,
@@ -81,15 +83,20 @@ _PHASE_GUIDANCE: dict[BriefingPhase, str] = {
         "- Call get_regatta_overview, get_event_documents, get_fleet_entries, get_course_diagrams, and resolve_venue_coordinates."
     ),
     "pre_day": (
-        "PHASE: MORNING / PRE-DAY BRIEFING (planning logistics for the upcoming race day).\n"
+        "PHASE: MORNING / PRE-DAY BRIEFING (planning logistics and race strategy for the upcoming race day).\n"
         "- RACE DAY SUMMARY (executive_summary): Focus STRICTLY on TODAY's upcoming race day (today's schedule, "
         "warning time, expected races, venue/course area, and key race-day rules). Do NOT put a recap of previous "
         "day(s) racing or standings inside executive_summary.\n"
         "- PREVIOUS DAY SUMMARY & PRIOR FEEDBACK (previous_day_summary, competitor_feedback): On Day 1, NO races "
         "have been sailed yet—leave previous_day_summary empty (\"\"), results_recap empty ([]), and "
-        "competitor_feedback null. On Day N (Day 2 or later), call get_race_results AND get_competitor_feedback "
-        "to incorporate entering standings and ALL previous completed days' on-water competitor feedback "
-        "(Days 1 through N-1 ONLY) into previous_day_summary, competitor_feedback, and today's action_items.\n"
+        "competitor_feedback null; you MAY call get_fleet_entries to understand the entered fleet and identify "
+        "notable competitors to watch on the water (while still leaving fleet_summary null). On Day N (Day 2 or "
+        "later), call get_race_results AND get_competitor_feedback to incorporate entering standings, competitor "
+        "watch candidates, and ALL previous completed days' on-water competitor feedback (Days 1 through N-1 ONLY) "
+        "into previous_day_summary, competitor_feedback, strategic_considerations, and today's action_items.\n"
+        "- STRATEGIC CONSIDERATIONS (strategic_considerations): Gather forecast weather, NOAA tides/currents, "
+        "course layout, prior-day feedback (Day 2+), and competitor standings/entries so Stage 2 can deliver a "
+        "coach-level tactical game plan covering weather-driven strategy and prioritized boats to watch on the water.\n"
         "- FLEET SUMMARY: Do NOT include an Entered Fleet Summary on pre_day briefings (leave fleet_summary null).\n"
         "- COURSES, MARKS & DIAGRAMS (CRITICAL): Always call get_course_diagrams and carefully read any course "
         "attachments (such as SI Attachment B - Courses / Course Diagrams). Populate course_info thoroughly with "
@@ -103,16 +110,23 @@ _PHASE_GUIDANCE: dict[BriefingPhase, str] = {
     ),
     "end_of_day": (
         "PHASE: END-OF-DAY RECAP BRIEFING (after racing finishes for the day).\n"
-        "- ALWAYS call get_race_results (which parses saved cumulative results HTML/Markdown) and get_competitor_feedback alongside "
-        "get_regatta_overview, get_event_documents, and resolve_venue_coordinates.\n"
-        "- RESULTS & FEEDBACK RULE: Summarize cumulative standings through THIS race day (Days 1 through Day N)—for example, "
-        "Day 1 post-race includes Day 1 results; Day 2 post-race includes cumulative Day 1 and Day 2 results. "
-        "When a throwout column (`TO`, e.g. `[15.0]`) is present, `Total` already reflects the dropped race—explicitly note active throwouts in standings summaries. "
-        "Never include results or feedback from Day N+1 or later. When competitor feedback for Day N is available, "
-        "incorporate key on-water observations and takeaways directly into executive_summary (Race Day Summary) AND "
-        "populate the dedicated competitor_feedback debrief section.\n"
-        "- OMIT PRE-RACE PLANNING SECTIONS: Do NOT include Course, Marks & Diagrams (leave course_info null) "
-        "and do NOT include Race Logistics for Planning (leave next_day_logistics planning lists empty).\n"
+        "- ALWAYS call get_race_results (which parses saved cumulative results HTML/Markdown and computes "
+        "deterministic race_analytics) and get_competitor_feedback alongside get_regatta_overview, "
+        "get_event_documents, and resolve_venue_coordinates.\n"
+        "- RESULTS, RACE IMPACT & FEEDBACK RULE: Summarize cumulative standings through THIS race day (Days 1 "
+        "through Day N)—for example, Day 1 post-race includes Day 1 results; Day 2 post-race includes cumulative "
+        "Day 1 and Day 2 results. Use the deterministic `race_analytics` returned by get_race_results to explain "
+        "how EACH RACE SAILED TODAY impacted overall division standings (race winners, podium/lead changes, "
+        "biggest movers, point spread, and throwout activation/changes), and—when a target boat is configured—"
+        "how today's races impacted the target boat's position, net points, throwout status, and gaps to boats "
+        "immediately ahead and behind. When a throwout column (`TO`, e.g. `[15.0]`) is present, `Total` already "
+        "reflects the dropped race—explicitly note active throwouts in standings summaries. Never include results "
+        "or feedback from Day N+1 or later. When competitor feedback for Day N is available, incorporate key "
+        "on-water observations and takeaways directly into executive_summary (Race Day Summary) AND populate the "
+        "dedicated competitor_feedback debrief section.\n"
+        "- OMIT PRE-RACE PLANNING SECTIONS: Do NOT include Course, Marks & Diagrams (leave course_info null), "
+        "do NOT include Strategic Considerations (leave strategic_considerations null), and do NOT include Race "
+        "Logistics for Planning (leave next_day_logistics planning lists empty).\n"
         "- Highlight time-sensitive post_race_deadlines from the SIs (protest filing deadline & submission email/form, "
         "scoring penalty acknowledgement deadline, scoring inquiry process, hearing schedule posting time).\n"
         "- Provide a concise next_day_preview (or final awards/wrap-up if this is the last scheduled race day) "
@@ -170,6 +184,246 @@ def _resolve_tidal_target(
             if rd.date > request.target_date:
                 return rd.date, rd.first_warning_time
     return None, None
+
+
+def _lookup_prior_races_completed(
+    regatta_dir: Path,
+    day_number: int | None,
+    boat_name: str | None = None,
+) -> tuple[dict[str, int], int | None]:
+    """Look up how many races were already completed before `day_number` to identify today's races.
+
+    Returns `(prior_races_by_division, default_prior_races)`:
+    - Day 1 -> `({}, 0)` so all completed races are deterministically marked as today's races.
+    - Day N > 1 -> inspects the prior day's saved briefing JSON (`day_{N-1:02d}_*_end_of_day.json`,
+      falling back to `day_{N:02d}_*_pre_day.json`) in the boat's briefing folder, then root
+      `briefings/`, then sibling boat folders (reading only public `division` + `races_completed`).
+    """
+    if day_number is None:
+        return {}, None
+    if day_number <= 1:
+        return {}, 0
+
+    briefings_dir = regatta_dir / "briefings"
+    if not briefings_dir.is_dir():
+        return {}, None
+
+    search_dirs: list[Path] = []
+    if boat_name:
+        boat_dir = briefings_dir / boat_folder_slug(boat_name)
+        if boat_dir.is_dir():
+            search_dirs.append(boat_dir)
+    search_dirs.append(briefings_dir)
+    for child in sorted(briefings_dir.iterdir()):
+        if child.is_dir() and not child.name.startswith((".", "_")) and child not in search_dirs:
+            search_dirs.append(child)
+
+    patterns = (
+        f"day_{day_number - 1:02d}_*_end_of_day.json",
+        f"day_{day_number:02d}_*_pre_day.json",
+    )
+    prior_counts: dict[str, int] = {}
+    for sdir in search_dirs:
+        for pat in patterns:
+            for jf in sorted(sdir.glob(pat)):
+                try:
+                    data = json.loads(jf.read_text(encoding="utf-8"))
+                except Exception:
+                    continue
+                for div_rec in data.get("results_recap") or []:
+                    div_name = str(div_rec.get("division") or "").strip()
+                    rc = div_rec.get("races_completed")
+                    if div_name and isinstance(rc, int) and rc > 0:
+                        prior_counts.setdefault(div_name, rc)
+                if prior_counts:
+                    return prior_counts, None
+
+    return prior_counts, None
+
+
+def _format_rank_ordinal(n: int) -> str:
+    if 10 <= (n % 100) <= 20:
+        suffix = "th"
+    else:
+        suffix = {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")
+    return f"{n}{suffix}"
+
+
+def _format_target_boat_race_fallback(tb_race: dict[str, Any]) -> str:
+    b_name = tb_race.get("boat_name") or "Target boat"
+    r_label = tb_race.get("race_label") or "this race"
+    fin = tb_race.get("finish_raw") or "—"
+    r_before = tb_race.get("gross_rank_before")
+    r_after = tb_race.get("gross_rank_after")
+    delta = tb_race.get("gross_rank_delta")
+    is_to = bool(tb_race.get("is_current_throwout"))
+
+    parts = [f"{b_name} scored {fin} in {r_label}"]
+    if r_before is not None and r_after is not None:
+        if delta and delta > 0:
+            parts.append(f"climbing from {_format_rank_ordinal(r_before)} to {_format_rank_ordinal(r_after)} gross")
+        elif delta and delta < 0:
+            parts.append(f"slipping from {_format_rank_ordinal(r_before)} to {_format_rank_ordinal(r_after)} gross")
+        else:
+            parts.append(f"holding {_format_rank_ordinal(r_after)} gross")
+    elif r_after is not None:
+        parts.append(f"sitting {_format_rank_ordinal(r_after)} gross")
+
+    sentence = ", ".join(parts) + "."
+    if is_to:
+        sentence += " This score is currently dropped as the boat's throwout."
+    else:
+        sentence += " This result counts toward the cumulative net score."
+    return sentence
+
+
+def _format_overall_race_fallback(rp: dict[str, Any]) -> str:
+    r_label = rp.get("race_label") or "Race"
+    rivals = rp.get("nearby_rival_race_results") or []
+    podium = rp.get("podium") or []
+    movers = rp.get("notable_movers") or []
+    bits: list[str] = []
+    if rivals:
+        rival_bits = [
+            f"{rv['boat_name']} ({rv['race_finish']}, {_format_rank_ordinal(rv['official_pos'])} overall)"
+            for rv in rivals[:3]
+        ]
+        bits.append(f"Direct rivals in {r_label}: " + ", ".join(rival_bits) + ".")
+    if podium:
+        top_str = ", ".join(f"{p['boat_name']} ({p['finish']})" for p in podium[:3])
+        bits.append(f"Race podium: {top_str}.")
+    elif movers:
+        m = movers[0]
+        verb = "climbed" if m.get("rank_delta", 0) > 0 else "dropped"
+        bits.append(
+            f"{m['boat_name']} {verb} from {_format_rank_ordinal(m['rank_before'])} "
+            f"to {_format_rank_ordinal(m['rank_after'])} gross ({m['race_finish']})."
+        )
+    return " ".join(bits) or f"{r_label} updated cumulative division standings."
+
+
+def _format_target_boat_day_fallback(day_summary: dict[str, Any]) -> str:
+    b_name = day_summary.get("boat_name") or "Target boat"
+    ent_rank = day_summary.get("entering_rank_gross")
+    ent_pts = day_summary.get("entering_points_gross")
+    cur_pos = day_summary.get("current_pos")
+    cur_net = day_summary.get("current_net_points")
+    finishes = day_summary.get("today_finishes") or []
+    fin_txt = ", ".join(f"{f['race_label']}: {f['finish_raw']}" for f in finishes if f.get("finish_raw"))
+
+    parts: list[str] = []
+    if ent_rank is not None and cur_pos is not None:
+        ent_pts_s = f" ({ent_pts} pts)" if ent_pts is not None else ""
+        parts.append(
+            f"{b_name} entered the day in {_format_rank_ordinal(ent_rank)}{ent_pts_s} and finished in "
+            f"{_format_rank_ordinal(cur_pos)} overall with {cur_net} net pts"
+            + (f" ({fin_txt})" if fin_txt else "")
+            + "."
+        )
+    elif cur_pos is not None:
+        parts.append(
+            f"{b_name} sits {_format_rank_ordinal(cur_pos)} overall with {cur_net} net pts"
+            + (f" ({fin_txt})" if fin_txt else "")
+            + "."
+        )
+
+    dropped_lbl = day_summary.get("dropped_race_label")
+    dropped_score = day_summary.get("dropped_score")
+    if dropped_lbl and dropped_score is not None:
+        burn_note = " (throwout burned; all future scores count)" if day_summary.get("throwout_burned") else ""
+        parts.append(f"Active throwout drops {dropped_lbl} ({dropped_score} pts){burn_note}.")
+
+    ahead = day_summary.get("boat_ahead")
+    behind = day_summary.get("boat_behind")
+    gap_bits: list[str] = []
+    if ahead:
+        if ahead.get("tied"):
+            gap_bits.append(f"tied on net points with {_format_rank_ordinal(ahead['pos'])} {ahead['boat_name']}")
+        else:
+            gap_bits.append(f"{ahead['gap_points']} pts behind {_format_rank_ordinal(ahead['pos'])} {ahead['boat_name']}")
+    if behind:
+        if behind.get("tied"):
+            gap_bits.append(f"tied on net points ahead of {_format_rank_ordinal(behind['pos'])} {behind['boat_name']}")
+        else:
+            gap_bits.append(f"{behind['gap_points']} pts ahead of {_format_rank_ordinal(behind['pos'])} {behind['boat_name']}")
+    if gap_bits:
+        parts.append(f"{b_name} sits " + " and ".join(gap_bits) + ".")
+    return " ".join(parts)
+
+
+def _backfill_end_of_day_race_impact(
+    briefing: RegattaBriefing,
+    results_payload: dict[str, Any] | None,
+    boat_name: str | None,
+) -> None:
+    """Deterministically ensure end_of_day results_recap includes per-race and target-boat impact."""
+    if briefing.phase != "end_of_day" or not results_payload or not briefing.results_recap:
+        return
+    divs_by_norm: dict[str, dict[str, Any]] = {}
+    for d in results_payload.get("divisions") or []:
+        name = str(d.get("division") or "")
+        if name:
+            divs_by_norm[_normalize_class_key(name)] = d
+
+    for div_summary in briefing.results_recap:
+        div_data = divs_by_norm.get(_normalize_class_key(div_summary.division))
+        if div_data is None and len(divs_by_norm) == 1:
+            div_data = next(iter(divs_by_norm.values()))
+        if not div_data:
+            continue
+        ra = div_data.get("race_analytics") or {}
+        progression = ra.get("race_progression") or []
+        if not progression:
+            continue
+        today_nums = ra.get("today_race_numbers")
+        target_races = (
+            [rp for rp in progression if rp.get("race_number") in today_nums]
+            if today_nums
+            else progression
+        )
+        if not target_races:
+            target_races = progression
+
+        # 1. Backfill race_by_race_impact if omitted completely
+        if not div_summary.race_by_race_impact:
+            div_summary.race_by_race_impact = [
+                RaceImpactNote(
+                    race_label=str(rp.get("race_label") or f"Race {rp.get('race_number')}"),
+                    overall_impact=_format_overall_race_fallback(rp),
+                    target_boat_impact=(
+                        _format_target_boat_race_fallback(rp["target_boat_race"])
+                        if boat_name and rp.get("target_boat_race")
+                        else None
+                    ),
+                )
+                for rp in target_races
+            ]
+        elif boat_name:
+            # Ensure every RaceImpactNote includes target_boat_impact when a target boat is matched
+            rp_by_label = {
+                str(rp.get("race_label") or "").strip().lower(): rp for rp in progression
+            }
+            rp_by_num = {rp.get("race_number"): rp for rp in progression}
+            for idx, note in enumerate(div_summary.race_by_race_impact):
+                if note.target_boat_impact and note.target_boat_impact.strip():
+                    continue
+                matched_rp = rp_by_label.get(note.race_label.strip().lower())
+                if matched_rp is None:
+                    digits = "".join(ch for ch in note.race_label if ch.isdigit())
+                    if digits:
+                        matched_rp = rp_by_num.get(int(digits))
+                if matched_rp is None and idx < len(target_races):
+                    matched_rp = target_races[idx]
+                if matched_rp and matched_rp.get("target_boat_race"):
+                    note.target_boat_impact = _format_target_boat_race_fallback(
+                        matched_rp["target_boat_race"]
+                    )
+
+        # 2. Backfill target_boat_day_impact if omitted for a configured target boat
+        if boat_name and not (div_summary.target_boat_day_impact and div_summary.target_boat_day_impact.strip()):
+            day_summary = ra.get("target_boat_day_summary")
+            if day_summary:
+                div_summary.target_boat_day_impact = _format_target_boat_day_fallback(day_summary)
 
 
 def _derive_tidal_window_hhmm(
@@ -365,7 +619,9 @@ def _build_tool_declarations(
                 name="get_race_results",
                 description=(
                     "Parse saved cumulative race results HTML/Markdown files to obtain division standings, "
-                    "boat counts, completed race counts, active throwouts (TO), and top boats for already-completed race days."
+                    "boat counts, completed race counts, active throwouts (TO), top boats, and deterministic "
+                    "`race_analytics` (per-race podiums, rank progression, today's race numbers, target-boat "
+                    "day impact & point gaps, and `boats_to_watch_candidates`) for already-completed race days."
                 ),
                 parameters_json_schema={
                     "type": "object",
@@ -474,6 +730,7 @@ class BriefingToolContext:
         self._tides_attempted = False
         self._feedback_payload: dict[str, Any] | None = None
         self._feedback_attempted = False
+        self._results_payload: dict[str, Any] | None = None
         self._boat_setup_briefing: BoatSetupBriefing | None = None
         self._boat_setup_attempted = False
         self._boat_setup_matched_with_weather = False
@@ -607,15 +864,26 @@ class BriefingToolContext:
             else f"{self.provider.provider_name} cumulative results"
         )
         self._add_source(f"{results_src_label}: {results.results_url}")
+        prior_map: dict[str, int] = {}
+        default_prior: int | None = None
+        if self.phase == "end_of_day":
+            prior_map, default_prior = _lookup_prior_races_completed(
+                self.regatta_dir,
+                self.day_number,
+                boat_name=self.regatta.boat_name,
+            )
         filtered = filter_results_for_briefing(
             results,
             division_filter=effective_filter,
             boat_name=self.regatta.boat_name,
             max_races=self.max_races_cap,
             through_day=self.results_through_day,
+            prior_races_completed_by_division=prior_map or None,
+            default_prior_races=default_prior,
         )
         for w in filtered["warnings"]:
             self._add_warning(w)
+        self._results_payload = filtered
         return filtered
 
     def get_fleet_entries(self, division_filter: str | None = None) -> dict[str, Any]:
@@ -1352,7 +1620,7 @@ class MorningBriefingAgent:
 
         tool_spec = _build_tool_declarations(
             include_results=allow_results,
-            include_fleet_entries=(request.phase == "pre_regatta"),
+            include_fleet_entries=(request.phase == "pre_regatta" or (request.phase == "pre_day" and not allow_results)),
             include_weather=weather_target.eligible,
             include_tides=bool(tidal_target_date),
             include_course_diagrams=(request.phase != "end_of_day"),
@@ -1830,6 +2098,90 @@ class MorningBriefingAgent:
                 "set `boat_setup_commentary` to null.\n"
             )
 
+        stage2_end_of_day_results_clause = ""
+        if request.phase == "end_of_day" and allow_results:
+            if regatta.boat_name:
+                stage2_end_of_day_results_clause = (
+                    f"- END-OF-DAY RACE IMPACT RULE (`results_recap` — Standings & Race Results Recap for `{regatta.boat_name}`):\n"
+                    "  Use the deterministic `race_analytics` returned by `get_race_results` (never guess rank math or point gaps):\n"
+                    "  Create one `RaceImpactNote` in `race_by_race_impact` for EACH RACE SAILED ON THIS RACE DAY "
+                    "(use `race_analytics.today_race_numbers` when populated; otherwise cover each completed race if Day 1 "
+                    "or if the day's race split is unknown).\n"
+                    f"  1. PRIMARY FOCUS — `{regatta.boat_name}` IMPACT (`target_boat_impact` — REQUIRED even when no competitor "
+                    "feedback file exists; ground strictly in `race_analytics.race_progression[*].target_boat_race`): "
+                    f"Lead each race's analysis with `{regatta.boat_name}`'s exact finish/penalty, rank shift (entering vs. "
+                    "after that race), throwout activation/drop status, and net points impact.\n"
+                    f"  2. SECONDARY FOCUS — RIVAL & FLEET CONTEXT IMPACTING `{regatta.boat_name}` (`overall_impact` — ground "
+                    "strictly in `race_analytics.race_progression[*].nearby_rival_race_results`, `podium`, and `notable_movers`): "
+                    f"Focus primarily on how adjacent rivals' finishes in that race impacted `{regatta.boat_name}`'s standings "
+                    "battle (e.g., boats immediately ahead pulling away or opening doors, boats immediately behind closing in "
+                    "or dropping back, throwout activation shifting nearby positions), followed by a concise note on the race "
+                    "winner or fleet lead where relevant.\n"
+                    f"  3. DAY-LEVEL SUMMARY (`results_recap[i].target_boat_day_impact` — REQUIRED for `{regatta.boat_name}`): "
+                    "Write a concise 2-3 sentence coach synthesis of how today's races combined impacted the boat's overall "
+                    "standing (entering vs. exiting rank and net points, throwout activated/burned and points saved, exact "
+                    "gaps to the boats immediately ahead and behind, and strategic takeaway for the next race day).\n"
+                )
+            else:
+                stage2_end_of_day_results_clause = (
+                    "- END-OF-DAY RACE IMPACT RULE (`results_recap` — Standings & Race Results Recap):\n"
+                    "  Use the deterministic `race_analytics` returned by `get_race_results` (never guess rank math or point gaps):\n"
+                    "  1. RACE-BY-RACE OVERALL IMPACT (`race_by_race_impact`): Create one `RaceImpactNote` for EACH RACE "
+                    "SAILED ON THIS RACE DAY (use `race_analytics.today_race_numbers` when populated; otherwise cover each "
+                    "completed race if Day 1 or if the day's race split is unknown). In `overall_impact`, explain concretely "
+                    "how that race shaped overall division standings (race podium/winners, lead or podium changes, notable "
+                    "climbers/sliders, point-spread shifts, and throwout activation/changes).\n"
+                    "  2. BOAT-SPECIFIC IMPACT: No target boat is configured; set `target_boat_day_impact` and each "
+                    "`RaceImpactNote.target_boat_impact` to null.\n"
+                )
+
+        stage2_strategic_clause = ""
+        if request.phase == "pre_day":
+            target_frame = (
+                f"Tailor all coaching advice specifically for `{regatta.boat_name}`"
+                + (f" ({regatta.boat_class})" if regatta.boat_class else "")
+                if regatta.boat_name
+                else (
+                    f"Frame all coaching advice for a competitive crew racing in `{regatta.boat_class}`"
+                    if regatta.boat_class
+                    else "Frame all coaching advice for a competitive crew racing in this regatta"
+                )
+            )
+            weather_basis = (
+                "Ground `weather_strategy` directly in today's fetched forecast wind range, building/dying trend, "
+                "persistent/oscillating shift direction, gusts/puffs, sea state/chop, and alerts, cross-referencing "
+                "NOAA tides/currents, course geometry, and prior-day venue observations."
+                if ctx._weather_briefing is not None
+                else "No live 48-hour forecast was fetched yet; ground `weather_strategy` in venue/course geometry, "
+                "NOAA tide/current dynamics, and prior-day venue tendencies, noting key weather checks to confirm on race morning."
+            )
+            boats_basis = (
+                "Ground `boats_to_watch` strictly in `race_analytics.boats_to_watch_candidates` from `get_race_results` "
+                "(include 2-5 prioritized boats across fleet leaders/benchmarks, direct rivals immediately ahead/behind "
+                "with exact point gaps, tie status, and throwout-burned vs. clean-drop risk, plus in-form recent-race movers). "
+                "Never invent scores or competitors not present in tool outputs."
+                if allow_results
+                else "No races have been completed yet (Day 1). Ground `boats_to_watch` strictly in `get_fleet_entries` "
+                "(notable entered boats, fleet depth, local club competition, and adjacent starting-sequence fleets) "
+                "if available, without fabricating any race results or standings."
+            )
+            stage2_strategic_clause = (
+                f"- PRE-RACE STRATEGIC CONSIDERATIONS RULE (`strategic_considerations`): {target_frame}.\n"
+                "  Populate `strategic_considerations` with coach-grade, actionable pre-race strategy:\n"
+                "  1. `coach_overview`: 2-3 crisp sentences summarizing the day's overarching tactical game plan "
+                "(combining expected conditions, risk profile, and fleet positioning).\n"
+                f"  2. `weather_strategy`: 3-5 concrete coach calls translating weather into on-water execution "
+                "(start-line end/lane choice, first-beat shift vs. pressure/current side, puff/lull mode changes, "
+                f"downwind lane/gybe calls, and risk tolerance). {weather_basis}\n"
+                f"  3. `boats_to_watch`: 2-5 prioritized `BoatToWatch` objects (`boat_name`, `watch_category`, "
+                f"`standing_or_context`, and concrete on-water `tactical_guidance`). {boats_basis}\n"
+            )
+        else:
+            stage2_strategic_clause = (
+                "- STRATEGIC CONSIDERATIONS RULE: Set `strategic_considerations` to null "
+                "(only populated on pre_day briefings).\n"
+            )
+
         stage2_prompt = (
             "Synthesize the grounded tool outputs and research notes below into the RegattaBriefing JSON schema.\n"
             "Strict requirements:\n"
@@ -1839,10 +2191,12 @@ class MorningBriefingAgent:
             "- Make next_day_logistics and action_items concrete, practical, and directly usable by a racer.\n"
             "- Include explicit warnings in data_warnings for any missing documents, unposted results, or coordinate gaps.\n"
             + stage2_results_clause
+            + stage2_end_of_day_results_clause
             + stage2_phase_layout_clause
             + stage2_weather_clause
             + stage2_tidal_clause
             + stage2_boat_setup_clause
+            + stage2_strategic_clause
             + stage2_feedback_clause
             + stage2_class_clause
             + "\n"
@@ -1929,11 +2283,21 @@ class MorningBriefingAgent:
             briefing.fleet_summary = None
         if request.phase != "pre_day":
             briefing.previous_day_summary = ""
+            briefing.strategic_considerations = None
         if request.phase == "end_of_day":
             briefing.course_info = None
             briefing.next_day_logistics = LogisticsChecklist(
                 amendment_alerts=list(briefing.next_day_logistics.amendment_alerts)
             )
+        if not regatta.boat_name:
+            for div_summary in briefing.results_recap:
+                div_summary.target_boat_day_impact = None
+                for impact_note in div_summary.race_by_race_impact:
+                    impact_note.target_boat_impact = None
+        elif request.phase == "end_of_day":
+            _backfill_end_of_day_race_impact(briefing, ctx._results_payload, regatta.boat_name)
+        if request.phase == "end_of_day" and not regatta.boat_name:
+            _backfill_end_of_day_race_impact(briefing, ctx._results_payload, None)
 
         # Deterministically stamp competitor feedback metadata & enforce causal gating
         if (

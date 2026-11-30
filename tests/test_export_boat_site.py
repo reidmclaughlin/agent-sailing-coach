@@ -8,9 +8,11 @@ from types import SimpleNamespace
 from src.export_boat_site import (
     BoatSiteExportResult,
     cloudflare_project_name,
+    collect_shared_briefings,
     deploy_to_cloudflare_pages,
     discover_exportable_boats,
     export_boat_bundle,
+    export_shared_bundle,
     main as export_main,
     resolve_boat_hosting,
 )
@@ -374,3 +376,104 @@ def test_workspace_boat_hosting_configs_and_deploy_command(monkeypatch, tmp_path
             "dev",
         ]
     ]
+
+
+def test_export_shared_bundle_excludes_boat_subfolders_and_legacy_boat_briefings(tmp_path: Path):
+    regattas_dir = tmp_path / "regattas"
+    regatta_dir = regattas_dir / "50577_20262027_AYC_Frostbite_Series_1"
+    briefings_dir = regatta_dir / "briefings"
+    images_dir = regatta_dir / "images"
+    feedback_dir = regatta_dir / "feedback" / "velvet_hammer"
+    images_dir.mkdir(parents=True)
+    feedback_dir.mkdir(parents=True)
+
+    (images_dir / "course_p1.png").write_bytes(b"PNG-DATA")
+    (feedback_dir / "day2-feedback-velvethammer.md").write_text("SECRET VH NOTES", encoding="utf-8")
+
+    # 1. Per-boat subfolder briefings (must NEVER appear in shared bundle)
+    vh_brief = _make_boat_briefing(
+        boat_name="Velvet Hammer",
+        sailmaker="Doyle Sailmakers",
+        feedback_file="velvet_hammer/day2-feedback-velvethammer.md",
+    )
+    write_briefing_outputs(vh_brief, briefings_dir, stem="day_03_2026-11-29_pre_day", boat_slug="velvet_hammer")
+
+    df_brief = _make_boat_briefing(boat_name="Dragonfly", sailmaker="North Sails")
+    write_briefing_outputs(df_brief, briefings_dir, stem="day_03_2026-11-29_pre_day", boat_slug="dragonfly")
+
+    # 2. Legacy root-level briefing tagged with Velvet Hammer (must NEVER appear in shared bundle)
+    legacy_vh = _make_boat_briefing(
+        boat_name="Velvet Hammer",
+        sailmaker="Doyle Sailmakers",
+        phase="end_of_day",
+        day_number=2,
+        target_date="2026-11-22",
+    )
+    write_briefing_outputs(legacy_vh, briefings_dir, stem="day_02_2026-11-22_end_of_day", boat_slug=None)
+
+    # 3. Generic (boat-agnostic) root-level briefings (MUST appear in shared bundle)
+    generic_pre = _make_boat_briefing(boat_name=None, phase="pre_regatta", day_number=None, target_date="2026-11-15")
+    write_briefing_outputs(generic_pre, briefings_dir, stem="pre_regatta", boat_slug=None)
+
+    generic_eod = _make_boat_briefing(boat_name=None, phase="end_of_day", day_number=3, target_date="2026-11-29")
+    write_briefing_outputs(generic_eod, briefings_dir, stem="day_03_2026-11-29_end_of_day", boat_slug=None)
+
+    shared_items = collect_shared_briefings(regattas_dir, regatta_id="50577")
+    assert sorted(stem for _, stem, _ in shared_items) == ["day_03_2026-11-29_end_of_day", "pre_regatta"]
+
+    out_dir = tmp_path / "dist"
+    res = export_shared_bundle(
+        regattas_dir,
+        out_dir,
+        regatta_id="50577",
+        project_name="ayc-frostbite-briefings",
+        site_title="AYC Frostbite Series 1 — Regatta Briefings",
+        branch="main",
+    )
+    assert res.project_name == "ayc-frostbite-briefings"
+    assert res.production_url == "https://ayc-frostbite-briefings.pages.dev"
+    assert res.briefings_count == 2
+    assert res.missing_assets == []
+
+    bundle = res.bundle_dir
+    assert (bundle / "index.html").exists()
+    assert (bundle / "robots.txt").exists()
+    assert (bundle / "_headers").exists()
+    assert (bundle / "50577_20262027_AYC_Frostbite_Series_1" / "images" / "course_p1.png").exists()
+    assert (bundle / "50577_20262027_AYC_Frostbite_Series_1" / "briefings" / "pre_regatta.html").exists()
+    assert (bundle / "50577_20262027_AYC_Frostbite_Series_1" / "briefings" / "day_03_2026-11-29_end_of_day.html").exists()
+
+    # Zero private boat folders, legacy boat briefings, or private feedback leaked
+    assert not (bundle / "50577_20262027_AYC_Frostbite_Series_1" / "briefings" / "velvet_hammer").exists()
+    assert not (bundle / "50577_20262027_AYC_Frostbite_Series_1" / "briefings" / "dragonfly").exists()
+    assert not (bundle / "50577_20262027_AYC_Frostbite_Series_1" / "briefings" / "day_02_2026-11-22_end_of_day.html").exists()
+    assert not (bundle / "50577_20262027_AYC_Frostbite_Series_1" / "feedback").exists()
+
+    all_text = "\n".join(
+        p.read_text(encoding="utf-8", errors="replace")
+        for p in bundle.rglob("*")
+        if p.is_file() and p.suffix in (".html", ".md", ".json")
+    )
+    assert "SECRET VH NOTES" not in all_text
+    assert "Doyle Sailmakers" not in all_text
+    assert "North Sails" not in all_text
+
+    # CLI --shared works and rejects --shared combined with --boat-name
+    rc_err = export_main(["--regattas-dir", str(regattas_dir), "--shared", "--boat-name", "Dragonfly"])
+    assert rc_err == 1
+
+    rc_ok = export_main(
+        [
+            "--regattas-dir",
+            str(regattas_dir),
+            "--output-dir",
+            str(tmp_path / "dist_cli"),
+            "--shared",
+            "--regatta-id",
+            "50577",
+            "--project-name",
+            "ayc-frostbite-briefings",
+        ]
+    )
+    assert rc_ok == 0
+    assert (tmp_path / "dist_cli" / "ayc-frostbite-briefings" / "index.html").exists()

@@ -111,6 +111,15 @@ def _print_briefing_summary(
         elif not bs.forecast_matched:
             bs_parts.append("Base Reference")
         table.add_row("Boat Setup", " · ".join(bs_parts))
+    if briefing.strategic_considerations:
+        sc = briefing.strategic_considerations
+        sc_parts: list[str] = []
+        if sc.weather_strategy:
+            sc_parts.append(f"{len(sc.weather_strategy)} weather call(s)")
+        if sc.boats_to_watch:
+            sc_parts.append(f"{len(sc.boats_to_watch)} boat(s) to watch")
+        if sc_parts:
+            table.add_row("Strategic Brief", " · ".join(sc_parts))
     table.add_row("HTML Report", str(paths["html"]))
     if "forecast_timeline_html" in paths:
         table.add_row("Forecast Timeline", str(paths["forecast_timeline_html"]))
@@ -316,6 +325,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Optional boat name highlight override (e.g., 'Patriot').",
     )
     parser.add_argument(
+        "--shared-only",
+        action="store_true",
+        help="Process only generic (boat-agnostic) CSV rows where boat_name is blank (cannot be combined with --boat-name).",
+    )
+    parser.add_argument(
         "--refresh",
         action="store_true",
         help="Re-scrape event documents/overview and re-parse saved HTML results instead of using cache.",
@@ -352,10 +366,12 @@ def select_regattas_for_run(
     regatta_id: str | None = None,
     boat_class: str | None = None,
     boat_name: str | None = None,
+    shared_only: bool = False,
 ) -> list[RegattaInput]:
     """Filter/override regatta CSV rows for a CLI run, supporting multiple boats in one regatta.
 
     - Filters by `regatta_id` when supplied.
+    - When `shared_only` is True, filters strictly to generic rows where `boat_name` is blank.
     - When `boat_name` is supplied and matches existing row(s) in `regattas.csv`, filters to
       those matching row(s) instead of overwriting other boats' rows.
     - When `boat_name` does not match any row in `regattas.csv` (e.g., blank CSV column or
@@ -365,6 +381,11 @@ def select_regattas_for_run(
     if regatta_id:
         rid = regatta_id.strip()
         filtered = [r for r in filtered if r.regatta_id == rid]
+        if not filtered:
+            return []
+
+    if shared_only:
+        filtered = [r for r in filtered if not (r.boat_name or "").strip()]
         if not filtered:
             return []
 
@@ -407,12 +428,17 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_arg_parser()
     args = parser.parse_args(argv)
 
+    if args.shared_only and args.boat_name:
+        console.print("[red]--shared-only cannot be combined with --boat-name.[/red]")
+        return 1
+
     regattas = load_regattas_from_csv(args.input)
     updated_regattas = select_regattas_for_run(
         regattas,
         regatta_id=args.regatta_id,
         boat_class=args.boat_class,
         boat_name=args.boat_name,
+        shared_only=args.shared_only,
     )
     if not updated_regattas:
         console.print(
