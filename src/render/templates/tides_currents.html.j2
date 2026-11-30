@@ -1,0 +1,514 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Tides &amp; Currents Details ({{ tb.race_date }}) — {{ briefing.regatta_name }}</title>
+  <style>
+    :root {
+      --navy-900: #0b1f3a;
+      --navy-800: #132f54;
+      --navy-700: #1d4475;
+      --ocean: #0e7490;
+      --sky: #e0f2fe;
+      --bg: #f4f7fb;
+      --card: #ffffff;
+      --border: #d8e2ee;
+      --text: #162436;
+      --muted: #52657d;
+      --warn-bg: #fff8e6;
+      --warn-border: #f59e0b;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Helvetica, Arial, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.55;
+    }
+    header.hero {
+      background: linear-gradient(135deg, var(--navy-900), var(--navy-700));
+      color: #ffffff;
+      padding: 1.75rem 1.25rem 2rem;
+      border-bottom: 4px solid var(--ocean);
+    }
+    .container {
+      max-width: 1080px;
+      margin: 0 auto;
+      padding: 0 1rem;
+    }
+    .nav-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.75rem;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 0.88rem;
+      margin-bottom: 1rem;
+      opacity: 0.92;
+    }
+    .nav-bar a {
+      color: #bae6fd;
+      text-decoration: none;
+    }
+    .nav-bar a:hover { text-decoration: underline; }
+    .phase-pill {
+      display: inline-block;
+      padding: 0.25rem 0.7rem;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      font-weight: 700;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      background: #0e7490;
+      border: 1px solid #67e8f9;
+      margin-bottom: 0.5rem;
+    }
+    h1 {
+      margin: 0.25rem 0 0.4rem;
+      font-size: clamp(1.5rem, 2.8vw, 2.1rem);
+      line-height: 1.2;
+    }
+    .subhead {
+      margin: 0;
+      color: #dbeafe;
+      font-size: 0.96rem;
+    }
+    main {
+      padding: 1.5rem 0 3rem;
+    }
+    .page-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.6rem;
+      align-items: center;
+      justify-content: space-between;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 0.65rem 0.85rem;
+      margin-bottom: 1.15rem;
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+    }
+    .page-tabs-group {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+      align-items: center;
+    }
+    .page-tab {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.35rem;
+      padding: 0.45rem 0.9rem;
+      border-radius: 8px;
+      font-size: 0.9rem;
+      font-weight: 600;
+      text-decoration: none;
+      border: 1px solid var(--border);
+      color: var(--navy-800);
+      background: #f8fbff;
+    }
+    .page-tab:hover {
+      background: var(--sky);
+      border-color: var(--ocean);
+    }
+    .page-tab.active {
+      background: var(--navy-800);
+      color: #ffffff;
+      border-color: var(--navy-800);
+    }
+    .page-tabs-note {
+      font-size: 0.8rem;
+      color: var(--muted);
+    }
+    .alert {
+      border-radius: 10px;
+      padding: 0.95rem 1.1rem;
+      margin-bottom: 1.15rem;
+      border-left: 5px solid;
+    }
+    .alert-warn {
+      background: var(--warn-bg);
+      border-color: var(--warn-border);
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 1.15rem 1.25rem;
+      margin-bottom: 1.15rem;
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+    }
+    .card h2 {
+      margin: 0 0 0.75rem;
+      font-size: 1.15rem;
+      color: var(--navy-900);
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 0.45rem;
+    }
+    .card h3 {
+      margin: 0 0 0.45rem;
+      font-size: 0.98rem;
+      color: var(--navy-800);
+    }
+    .weather-summary-bar {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+      gap: 0.65rem;
+      margin: 0 0 1.15rem;
+    }
+    .weather-metric {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0.7rem 0.85rem;
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+    }
+    .weather-metric .label {
+      font-size: 0.72rem;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+      font-weight: 700;
+    }
+    .weather-metric .value {
+      font-size: 0.98rem;
+      font-weight: 700;
+      color: var(--navy-900);
+      margin-top: 0.15rem;
+    }
+    .stat-sub {
+      font-size: 0.84rem;
+      color: var(--muted);
+      margin-top: 0.2rem;
+    }
+    .badge {
+      display: inline-block;
+      padding: 0.15rem 0.5rem;
+      border-radius: 6px;
+      font-size: 0.78rem;
+      font-weight: 600;
+      background: #e2e8f0;
+      color: var(--navy-900);
+      margin-right: 0.35rem;
+    }
+    .table-scroll {
+      overflow-x: auto;
+      margin-top: 0.55rem;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.92rem;
+    }
+    th, td {
+      text-align: left;
+      padding: 0.55rem 0.65rem;
+      border-bottom: 1px solid var(--border);
+    }
+    th {
+      background: #eef4fa;
+      color: var(--navy-900);
+      font-weight: 700;
+    }
+    tr.active-day {
+      background: var(--sky);
+      font-weight: 600;
+    }
+    .weather-meta-note {
+      font-size: 0.82rem;
+      color: var(--muted);
+      margin-top: 0.75rem;
+    }
+    footer {
+      margin-top: 1.5rem;
+      padding-top: 1rem;
+      border-top: 1px solid var(--border);
+      font-size: 0.82rem;
+      color: var(--muted);
+    }
+    a { color: var(--ocean); }
+    @media print {
+      body { background: #ffffff; }
+      header.hero { background: #0b1f3a !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+      .nav-bar, .page-tabs { display: none; }
+      .card { box-shadow: none; break-inside: avoid; }
+    }
+  </style>
+</head>
+<body>
+  <header class="hero">
+    <div class="container">
+      <div class="nav-bar">
+        <div>
+          <a href="{{ default_back_href }}" data-back-briefing>&larr; Back to Briefing</a>
+          &nbsp;|&nbsp;
+          {% if boat_subpath_prefix %}
+          <a href="index.html">All {{ briefing.boat_name_focus or "Boat" }} Briefings</a>
+          &nbsp;|&nbsp;
+          {% endif %}
+          <a href="{{ regatta_hub_href | default('index.html') }}">All Briefings for {{ briefing.regatta_name }}</a>
+          &nbsp;|&nbsp;
+          <a href="{{ master_hub_href | default('../../index.html') }}">Master Regatta Hub</a>
+        </div>
+        <div>
+          {% if forecast_timeline_page_href %}
+          <a href="{{ forecast_timeline_page_href }}" data-ref-link>Forecast Timeline</a> &middot;
+          {% endif %}
+          {% if course_page_href %}
+          <a href="{{ course_page_href }}" data-course-link>Course, Marks &amp; Diagrams</a> &middot;
+          {% endif %}
+          {% if quick_tune_page_href %}
+          <a href="{{ quick_tune_page_href }}" data-ref-link>Quick-Tune Reference</a> &middot;
+          {% endif %}
+          {% if tuning_patterns_page_href %}
+          <a href="{{ tuning_patterns_page_href }}" data-ref-link>Pattern Adjustments</a> &middot;
+          {% endif %}
+          <a href="{{ briefing.regatta_summary.official_notice_board_url or briefing.event_url }}" target="_blank" rel="noopener">Official Notice Board</a>
+        </div>
+      </div>
+
+      <span class="phase-pill">NOAA Tides &amp; Currents Details</span>
+      {% if tb.tactical_weighting == "tide_primary_current_summary" %}
+      <span class="phase-pill" style="background: #b45309; border-color: #fcd34d; margin-left: 0.4rem;">
+        Tide-Primary Mode (&gt; {{ "%.2f"|format(tb.current_proximity_threshold_nm) }} nm)
+      </span>
+      {% else %}
+      <span class="phase-pill" style="background: #059669; border-color: #6ee7b7; margin-left: 0.4rem;">
+        Local Current (&le; {{ "%.2f"|format(tb.current_proximity_threshold_nm) }} nm)
+      </span>
+      {% endif %}
+      {% if tb.live_nowcast %}
+      <span class="phase-pill" style="background: #15803d; border-color: #86efac; margin-left: 0.4rem;">
+        Live PORTS Active
+      </span>
+      {% endif %}
+      <h1>Tides &amp; Currents Tabular Details &mdash; {{ tb.race_date }}</h1>
+      <p class="subhead">
+        {{ briefing.regatta_name }}
+        &middot; Race Window: <strong>{{ tb.window_start_hhmm }}&ndash;{{ tb.window_end_hhmm }}</strong> ({{ tb.timezone }})
+        {% if briefing.boat_name_focus %} &middot; Boat: <strong>{{ briefing.boat_name_focus }}</strong>{% endif %}
+      </p>
+    </div>
+  </header>
+
+  <main class="container">
+    <nav class="page-tabs" aria-label="Briefing Reference Pages">
+      <div class="page-tabs-group">
+        <a class="page-tab" href="{{ default_back_href }}" data-back-briefing>&larr; Briefing Summary</a>
+        {% if forecast_timeline_page_href %}
+        <a class="page-tab" href="{{ forecast_timeline_page_href }}" data-ref-link>{% if briefing.weather_briefing and briefing.weather_briefing.timeline_resolution == "1h" %}1-Hour Forecast Timeline{% else %}15-Min Forecast Timeline{% endif %}</a>
+        {% endif %}
+        <span class="page-tab active" aria-current="page">Tides &amp; Currents Details</span>
+        {% if course_page_href %}
+        <a class="page-tab" href="{{ course_page_href }}" data-course-link>Course, Marks &amp; Diagrams</a>
+        {% endif %}
+        {% if quick_tune_page_href %}
+        <a class="page-tab" href="{{ quick_tune_page_href }}" data-ref-link>Quick-Tune Reference</a>
+        {% endif %}
+        {% if tuning_patterns_page_href %}
+        <a class="page-tab" href="{{ tuning_patterns_page_href }}" data-ref-link>Tuning Pattern Adjustments</a>
+        {% endif %}
+      </div>
+      <span class="page-tabs-note">NOAA tide predictions, current turns, and race-window hourly curves</span>
+    </nav>
+
+    {% if tb.tactical_weighting == "tide_primary_current_summary" %}
+    <div class="alert alert-warn">
+      <strong>Tide-Primary Tactical Weighting:</strong>
+      Nearest NOAA current prediction station is
+      {% if tb.nearest_current_distance_nm is not none %}<strong>{{ "%.2f"|format(tb.nearest_current_distance_nm) }} nm</strong>{% else %}unavailable{% endif %}
+      from the course (&gt; {{ "%.2f"|format(tb.current_proximity_threshold_nm) }} nm).
+      Tactics are weighted toward tidal predictions; distant current tables below are regional references for potential impact only &mdash; confirm actual set/drift on the water.
+    </div>
+    {% endif %}
+
+    <section class="weather-summary-bar">
+      {% if tb.tide_station %}
+      <div class="weather-metric">
+        <div class="label">Nearest Tide Station</div>
+        <div class="value">{{ tb.tide_station.name }}</div>
+        <div class="stat-sub"><code>{{ tb.tide_station.station_id }}</code> &middot; {{ "%.2f"|format(tb.tide_station.distance_nm) }} nm</div>
+      </div>
+      {% endif %}
+      {% for cs in tb.current_stations %}
+      <div class="weather-metric">
+        <div class="label">
+          Current #{{ loop.index }} ({% if cs.hourly_curve_supported %}Ref R{% else %}Sub {{ cs.station.station_type or "S" }}{% endif %} &middot; {% if cs.is_local_to_course %}Local{% else %}Distant Ref{% endif %})
+        </div>
+        <div class="value">{{ cs.station.name }}</div>
+        <div class="stat-sub"><code>{{ cs.station.station_id }}</code> &middot; {{ "%.2f"|format(cs.station.distance_nm) }} nm</div>
+      </div>
+      {% endfor %}
+      <div class="weather-metric">
+        <div class="label">Live PORTS Nowcast</div>
+        {% if tb.live_nowcast %}
+        <div class="value">{{ "%.2f"|format(tb.live_nowcast.speed_kts) }} kt{% if tb.live_nowcast.direction_deg is not none %} @ {{ "%.0f"|format(tb.live_nowcast.direction_deg) }}&deg;T{% endif %}</div>
+        <div class="stat-sub"><code>{{ tb.live_nowcast.station.station_id }}</code> &middot; {{ tb.live_nowcast.local_time_label }} ({{ "%.1f"|format(tb.live_nowcast.station.distance_nm) }} nm)</div>
+        {% else %}
+        <div class="value">Unavailable</div>
+        <div class="stat-sub">No PORTS meter &le; 15 nm or non-today race date</div>
+        {% endif %}
+      </div>
+    </section>
+
+    {% if tb.tide_events %}
+    <section class="card" id="tide-predictions">
+      <h2>
+        Tide Predictions (MLLW)
+        {% if tb.tide_station %}
+        <span class="badge">{{ tb.tide_station.name }} (<code>{{ tb.tide_station.station_id }}</code>)</span>
+        {% endif %}
+      </h2>
+      <div class="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>Local Time</th>
+              <th>Type</th>
+              <th>Height (ft MLLW)</th>
+              <th>Race Window</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for ev in tb.tide_events %}
+            <tr class="{% if ev.in_race_window %}active-day{% endif %}">
+              <td>{{ ev.local_time_label }}</td>
+              <td>{% if ev.event_type == "H" %}High{% else %}Low{% endif %}</td>
+              <td>{{ "%.2f"|format(ev.height_ft) }} ft</td>
+              <td>{% if ev.in_race_window %}<span class="badge">In Window</span>{% else %}&mdash;{% endif %}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </section>
+    {% endif %}
+
+    {% for cs in tb.current_stations %}
+    {% if cs.max_slack_events or cs.hourly_race_window %}
+    <section class="card" id="current-station-{{ cs.station.station_id }}">
+      <h2>
+        {% if cs.is_local_to_course %}Current Station{% else %}Distant Current Reference{% endif %} &mdash; {{ cs.station.name }} (<code>{{ cs.station.station_id }}</code>)
+        <span class="badge">{% if cs.hourly_curve_supported %}Reference (R){% else %}Subordinate ({{ cs.station.station_type or "S" }}){% endif %}</span>
+        {% if cs.is_local_to_course %}
+        <span class="badge" style="background: #e0f2fe; color: #0369a1;">Local &middot; {{ "%.2f"|format(cs.station.distance_nm) }} nm</span>
+        {% else %}
+        <span class="badge" style="background: #fef3c7; color: #92400e;">Distant Reference &middot; {{ "%.2f"|format(cs.station.distance_nm) }} nm</span>
+        {% endif %}
+      </h2>
+
+      {% if cs.max_slack_events %}
+      <h3>{% if cs.is_local_to_course %}Current Turns{% else %}Distant Current Reference{% endif %} &mdash; {{ cs.station.name }} (<code>{{ cs.station.station_id }}</code>)</h3>
+      <div class="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>Local Time</th>
+              <th>Event</th>
+              <th>Speed (kt)</th>
+              <th>Set (&deg;T)</th>
+              <th>Race Window</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for ev in cs.max_slack_events %}
+            <tr class="{% if ev.in_race_window %}active-day{% endif %}">
+              <td>{{ ev.local_time_label }}</td>
+              <td>{{ ev.event_type | title }}</td>
+              <td>{{ "%.2f"|format(ev.velocity_kts) }} kt</td>
+              <td>{% if ev.direction_deg is not none %}{{ "%05.1f"|format(ev.direction_deg) }}&deg;T{% else %}&mdash;{% endif %}</td>
+              <td>{% if ev.in_race_window %}<span class="badge">In Window</span>{% else %}&mdash;{% endif %}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% endif %}
+
+      {% if cs.hourly_race_window %}
+      <h3 style="margin-top: 0.95rem;">
+        {% if cs.is_local_to_course %}Hourly Race-Window Current Curve{% else %}Distant Hourly Current Reference (Race Window){% endif %} &mdash; {{ cs.station.name }} (<code>{{ cs.station.station_id }}</code>)
+      </h3>
+      <div class="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>Local Time</th>
+              <th>State</th>
+              <th>Speed (kt)</th>
+              <th>Set (&deg;T)</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for pt in cs.hourly_race_window %}
+            <tr>
+              <td>{{ pt.local_time_label }}</td>
+              <td>{{ pt.state | title }}</td>
+              <td>{{ "%.2f"|format(pt.velocity_kts) }} kt</td>
+              <td>{% if pt.direction_deg is not none %}{{ "%05.1f"|format(pt.direction_deg) }}&deg;T{% else %}&mdash;{% endif %}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% endif %}
+    </section>
+    {% endif %}
+    {% endfor %}
+
+    <nav class="page-tabs" aria-label="Briefing Reference Pages Bottom">
+      <div class="page-tabs-group">
+        <a class="page-tab" href="{{ default_back_href }}" data-back-briefing>&larr; Briefing Summary</a>
+        {% if forecast_timeline_page_href %}
+        <a class="page-tab" href="{{ forecast_timeline_page_href }}" data-ref-link>{% if briefing.weather_briefing and briefing.weather_briefing.timeline_resolution == "1h" %}1-Hour Forecast Timeline{% else %}15-Min Forecast Timeline{% endif %}</a>
+        {% endif %}
+        <span class="page-tab active" aria-current="page">Tides &amp; Currents Details</span>
+        {% if course_page_href %}
+        <a class="page-tab" href="{{ course_page_href }}" data-course-link>Course, Marks &amp; Diagrams</a>
+        {% endif %}
+        {% if quick_tune_page_href %}
+        <a class="page-tab" href="{{ quick_tune_page_href }}" data-ref-link>Quick-Tune Reference</a>
+        {% endif %}
+        {% if tuning_patterns_page_href %}
+        <a class="page-tab" href="{{ tuning_patterns_page_href }}" data-ref-link>Tuning Pattern Adjustments</a>
+        {% endif %}
+      </div>
+      <a class="page-tab" href="#top" onclick="window.scrollTo({top: 0, behavior: 'smooth'}); return false;">&uarr; Back to Top</a>
+    </nav>
+
+    <footer>
+      <p>
+        <strong>Source:</strong> <code>{{ tb.provider }}</code> ({{ tb.timezone }})
+        {% if tb.fetched_at %} &middot; <strong>Fetched:</strong> <code>{{ tb.fetched_at }}</code>{% endif %}
+        {% if briefing.generated_at %} &middot; <strong>Generated:</strong> <code>{{ briefing.generated_at }}</code>{% endif %}
+      </p>
+    </footer>
+  </main>
+
+  <script>
+    (function () {
+      try {
+        var params = new URLSearchParams(window.location.search);
+        var fromPage = params.get('from');
+        var boatPrefix = {{ (boat_subpath_prefix | default('')) | tojson }};
+        if (fromPage && /^[A-Za-z0-9_.\-]+\.html$/.test(fromPage)) {
+          document.querySelectorAll('[data-back-briefing]').forEach(function (el) {
+            el.setAttribute('href', fromPage);
+          });
+          document.querySelectorAll('[data-course-link]').forEach(function (el) {
+            var base = el.getAttribute('href').split('?')[0];
+            el.setAttribute('href', base + '?from=' + encodeURIComponent(boatPrefix + fromPage));
+          });
+          document.querySelectorAll('[data-ref-link]').forEach(function (el) {
+            var base = el.getAttribute('href').split('?')[0];
+            el.setAttribute('href', base + '?from=' + encodeURIComponent(fromPage));
+          });
+        }
+      } catch (e) {}
+    })();
+  </script>
+</body>
+</html>

@@ -1,0 +1,366 @@
+<!DOCTYPE html>
+<!-- course-fingerprint: {{ course_fingerprint }} -->
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Course, Marks &amp; Diagrams — {{ briefing.regatta_name }}</title>
+  <style>
+    :root {
+      --navy-900: #0b1f3a;
+      --navy-800: #132f54;
+      --navy-700: #1d4475;
+      --ocean: #0e7490;
+      --sky: #e0f2fe;
+      --bg: #f4f7fb;
+      --card: #ffffff;
+      --border: #d8e2ee;
+      --text: #162436;
+      --muted: #52657d;
+      --warn-bg: #fff8e6;
+      --warn-border: #f59e0b;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Helvetica, Arial, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.55;
+    }
+    header.hero {
+      background: linear-gradient(135deg, var(--navy-900), var(--navy-700));
+      color: #ffffff;
+      padding: 1.75rem 1.25rem 2rem;
+      border-bottom: 4px solid var(--ocean);
+    }
+    .container {
+      max-width: 1080px;
+      margin: 0 auto;
+      padding: 0 1rem;
+    }
+    .nav-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.75rem;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 0.88rem;
+      margin-bottom: 1rem;
+      opacity: 0.92;
+    }
+    .nav-bar a {
+      color: #bae6fd;
+      text-decoration: none;
+    }
+    .nav-bar a:hover { text-decoration: underline; }
+    .phase-pill {
+      display: inline-block;
+      padding: 0.25rem 0.7rem;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      font-weight: 700;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      background: #0e7490;
+      border: 1px solid #67e8f9;
+      margin-bottom: 0.5rem;
+    }
+    h1 {
+      margin: 0.25rem 0 0.4rem;
+      font-size: clamp(1.5rem, 2.8vw, 2.1rem);
+      line-height: 1.2;
+    }
+    .subhead {
+      margin: 0;
+      color: #dbeafe;
+      font-size: 0.96rem;
+    }
+    main {
+      padding: 1.5rem 0 3rem;
+    }
+    .page-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.6rem;
+      align-items: center;
+      justify-content: space-between;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 0.65rem 0.85rem;
+      margin-bottom: 1.15rem;
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+    }
+    .page-tabs-group {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+      align-items: center;
+    }
+    .page-tab {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.35rem;
+      padding: 0.45rem 0.9rem;
+      border-radius: 8px;
+      font-size: 0.9rem;
+      font-weight: 600;
+      text-decoration: none;
+      border: 1px solid var(--border);
+      color: var(--navy-800);
+      background: #f8fbff;
+    }
+    .page-tab:hover {
+      background: var(--sky);
+      border-color: var(--ocean);
+    }
+    .page-tab.active {
+      background: var(--navy-800);
+      color: #ffffff;
+      border-color: var(--navy-800);
+    }
+    .page-tabs-note {
+      font-size: 0.8rem;
+      color: var(--muted);
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 1.15rem 1.25rem;
+      margin-bottom: 1.15rem;
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+    }
+    .card h2 {
+      margin: 0 0 0.75rem;
+      font-size: 1.15rem;
+      color: var(--navy-900);
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 0.45rem;
+    }
+    .card h3 {
+      margin: 0 0 0.45rem;
+      font-size: 0.98rem;
+      color: var(--navy-800);
+    }
+    .alert {
+      border-radius: 10px;
+      padding: 0.95rem 1.1rem;
+      margin-bottom: 1.15rem;
+      border-left: 5px solid;
+    }
+    .alert-warn {
+      background: var(--warn-bg);
+      border-color: var(--warn-border);
+    }
+    .alert h3 { margin: 0 0 0.4rem; font-size: 1rem; }
+    ul {
+      margin: 0.35rem 0 0;
+      padding-left: 1.2rem;
+    }
+    li { margin-bottom: 0.35rem; }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.92rem;
+    }
+    th, td {
+      text-align: left;
+      padding: 0.55rem 0.65rem;
+      border-bottom: 1px solid var(--border);
+    }
+    th {
+      background: #eef4fa;
+      color: var(--navy-900);
+      font-weight: 700;
+    }
+    .table-scroll {
+      overflow-x: auto;
+      margin-top: 0.65rem;
+    }
+    .diagram-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+      gap: 1rem;
+      margin-top: 0.75rem;
+    }
+    figure.diagram-card {
+      margin: 0;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0.75rem;
+      background: #ffffff;
+    }
+    figure.diagram-card img {
+      width: 100%;
+      height: auto;
+      display: block;
+      border-radius: 4px;
+      border: 1px solid #e2e8f0;
+    }
+    figure.diagram-card figcaption {
+      margin-top: 0.5rem;
+      font-size: 0.85rem;
+      color: var(--muted);
+    }
+    footer {
+      margin-top: 1.5rem;
+      padding-top: 1rem;
+      border-top: 1px solid var(--border);
+      font-size: 0.82rem;
+      color: var(--muted);
+    }
+    a { color: var(--ocean); }
+    @media print {
+      body { background: #ffffff; }
+      header.hero { background: #0b1f3a !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+      .nav-bar, .page-tabs { display: none; }
+      .card { box-shadow: none; break-inside: avoid; }
+    }
+  </style>
+</head>
+<body>
+  <header class="hero">
+    <div class="container">
+      <div class="nav-bar">
+        <div>
+          <a href="{{ default_back_href }}" data-back-briefing>&larr; Back to Race Day Briefing (Page 1)</a>
+          &nbsp;|&nbsp;
+          <a href="index.html">All Briefings for {{ briefing.regatta_name }}</a>
+          &nbsp;|&nbsp;
+          <a href="../../index.html">Master Regatta Hub</a>
+        </div>
+        <div>
+          <a href="{{ briefing.regatta_summary.official_notice_board_url or briefing.event_url }}" target="_blank" rel="noopener">Official Notice Board</a>
+        </div>
+      </div>
+
+      <span class="phase-pill">Pre-Race Reference &middot; Page 2 of 2</span>
+      {% if briefing.boat_class_focus %}
+      <span class="phase-pill" style="background: #059669; border-color: #6ee7b7; margin-left: 0.4rem;">
+        Class Focus: {{ briefing.boat_class_focus }}
+      </span>
+      {% endif %}
+      <h1>Course, Marks &amp; Diagrams</h1>
+      <p class="subhead">
+        {{ briefing.regatta_name }} ({{ briefing.provider | upper }} #{{ briefing.regatta_id }})
+        {% if briefing.course_info and briefing.course_info.course_area %} &middot; {{ briefing.course_info.course_area }}{% endif %}
+      </p>
+    </div>
+  </header>
+
+  <main class="container">
+    <nav class="page-tabs" aria-label="Pre-Race Briefing Pages">
+      <div class="page-tabs-group">
+        <a class="page-tab" href="{{ default_back_href }}" data-back-briefing>&larr; Page 1: Race Day Briefing</a>
+        <span class="page-tab active" aria-current="page">Page 2: Course, Marks &amp; Diagrams</span>
+      </div>
+      <span class="page-tabs-note">Shared regatta reference &mdash; reused across race days unless amended</span>
+    </nav>
+
+    {% if briefing.next_day_logistics.amendment_alerts %}
+    <div class="alert alert-warn">
+      <h3>Active Amendment Alerts</h3>
+      <ul>
+        {% for item in briefing.next_day_logistics.amendment_alerts %}
+        <li>{{ item }}</li>
+        {% endfor %}
+      </ul>
+    </div>
+    {% endif %}
+
+    {% if briefing.course_info %}
+    <section class="card" id="course-marks-diagrams">
+      <h2>Course, Marks &amp; Diagrams</h2>
+      {% if briefing.course_info.course_area %}
+      <p><strong>Racing / Course Area:</strong> {{ briefing.course_info.course_area }}</p>
+      {% endif %}
+      {% if briefing.course_info.course_selection_procedure %}
+      <p><strong>Course Announcement:</strong> {{ briefing.course_info.course_selection_procedure }}</p>
+      {% endif %}
+
+      {% if briefing.course_info.marks_list %}
+      <h3 style="margin-top: 0.9rem;">Marks Used</h3>
+      <div class="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>Mark</th>
+              <th>Description</th>
+              <th>Location / Coordinates</th>
+              <th>Rounding / Notes</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for m in briefing.course_info.marks_list %}
+            <tr>
+              <td><strong>{{ m.mark_id }}</strong></td>
+              <td>{{ m.description }}</td>
+              <td>{{ m.location_or_coordinates }}</td>
+              <td>{{ m.rounding_note }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% endif %}
+
+      {% if briefing.course_info.course_descriptions %}
+      <h3 style="margin-top: 0.9rem;">Course Configurations</h3>
+      <ul>
+        {% for desc in briefing.course_info.course_descriptions %}
+        <li>{{ desc }}</li>
+        {% endfor %}
+      </ul>
+      {% endif %}
+
+      {% if briefing.course_info.diagram_images %}
+      <h3 style="margin-top: 0.9rem;">Course Diagrams</h3>
+      <div class="diagram-grid">
+        {% for diag in briefing.course_info.diagram_images %}
+        <figure class="diagram-card">
+          <a href="{{ diag.image_path }}" target="_blank" rel="noopener">
+            <img src="{{ diag.image_path }}" alt="{{ diag.title }}" />
+          </a>
+          <figcaption>
+            <strong>{{ diag.title }}</strong>{% if diag.caption %} — {{ diag.caption }}{% endif %}
+          </figcaption>
+        </figure>
+        {% endfor %}
+      </div>
+      {% endif %}
+    </section>
+    {% endif %}
+
+    <nav class="page-tabs" aria-label="Pre-Race Briefing Pages Bottom">
+      <div class="page-tabs-group">
+        <a class="page-tab" href="{{ default_back_href }}" data-back-briefing>&larr; Page 1: Race Day Briefing</a>
+        <span class="page-tab active" aria-current="page">Page 2: Course, Marks &amp; Diagrams</span>
+      </div>
+      <a class="page-tab" href="#top" onclick="window.scrollTo({top: 0, behavior: 'smooth'}); return false;">&uarr; Back to Top</a>
+    </nav>
+
+    <footer>
+      <p>
+        <strong>Last Updated:</strong> <code>{{ briefing.generated_at }}</code>
+        {% if course_fingerprint %} &middot; <strong>Revision:</strong> <code>{{ course_fingerprint[:12] }}</code>{% endif %}
+      </p>
+    </footer>
+  </main>
+
+  <script>
+    (function () {
+      try {
+        var params = new URLSearchParams(window.location.search);
+        var fromPage = params.get('from');
+        if (fromPage && /^[A-Za-z0-9_.\-]+(?:\/[A-Za-z0-9_.\-]+)?\.html$/.test(fromPage) && fromPage.indexOf('..') === -1) {
+          document.querySelectorAll('[data-back-briefing]').forEach(function (el) {
+            el.setAttribute('href', fromPage);
+          });
+        }
+      } catch (e) {}
+    })();
+  </script>
+</body>
+</html>

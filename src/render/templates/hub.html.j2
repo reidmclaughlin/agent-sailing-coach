@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>{{ title }}</title>
+  <style>
+    :root {
+      --navy-900: #0b1f3a;
+      --navy-700: #1d4475;
+      --ocean: #0e7490;
+      --bg: #f4f7fb;
+      --card: #ffffff;
+      --border: #d8e2ee;
+      --text: #162436;
+      --muted: #52657d;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Helvetica, Arial, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    header {
+      background: linear-gradient(135deg, var(--navy-900), var(--navy-700));
+      color: #fff;
+      padding: 1.75rem 1.25rem;
+      border-bottom: 4px solid var(--ocean);
+    }
+    .container { max-width: 1000px; margin: 0 auto; padding: 0 1rem; }
+    h1 { margin: 0 0 0.3rem; font-size: 1.75rem; }
+    .subtitle { margin: 0; color: #dbeafe; font-size: 0.95rem; }
+    main { padding: 1.5rem 0 3rem; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 1rem 1.2rem;
+      margin-bottom: 1rem;
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+    }
+    .item-row {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 0.75rem;
+      padding: 0.75rem 0;
+      border-bottom: 1px solid var(--border);
+    }
+    .item-row:last-child { border-bottom: none; }
+    .pill {
+      display: inline-block;
+      padding: 0.2rem 0.55rem;
+      border-radius: 999px;
+      font-size: 0.75rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      color: #fff;
+      background: var(--ocean);
+      margin-right: 0.4rem;
+    }
+    .pill-pre_regatta { background: #0284c7; }
+    .pill-pre_day { background: #059669; }
+    .pill-end_of_day { background: #b45309; }
+    a { color: var(--ocean); text-decoration: none; font-weight: 600; }
+    a:hover { text-decoration: underline; }
+    .meta { font-size: 0.84rem; color: var(--muted); margin-top: 0.2rem; }
+    footer { font-size: 0.82rem; color: var(--muted); margin-top: 1.5rem; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="container">
+      {% if back_href %}
+      <div style="margin-bottom: 0.6rem; font-size: 0.88rem;">
+        <a href="{{ back_href }}" style="color: #bae6fd;">&larr; {{ back_label }}</a>
+      </div>
+      {% endif %}
+      <h1>{{ title }}</h1>
+      <p class="subtitle">{{ subtitle }}</p>
+    </div>
+  </header>
+  <main class="container">
+    <section class="card">
+      {% if items %}
+        {% for item in items %}
+        <div class="item-row">
+          <div>
+            {% if item.boat_label %}
+            <span class="pill" style="background: #1d4475;">{{ item.boat_label }}</span>
+            {% endif %}
+            {% if item.phase %}
+            <span class="pill pill-{{ item.phase }}">{{ item.phase_label }}</span>
+            {% endif %}
+            <a href="{{ item.href }}">{{ item.title }}</a>
+            {% if item.meta %}
+            <div class="meta">{{ item.meta }}</div>
+            {% endif %}
+          </div>
+          <div style="font-size: 0.85rem;">
+            {% if item.extra_links %}
+              {% for lbl, link in item.extra_links %}
+                <a href="{{ link }}">{{ lbl }}</a>{% if not loop.last %} &middot; {% endif %}
+              {% endfor %}
+            {% endif %}
+          </div>
+        </div>
+        {% endfor %}
+      {% else %}
+        <p style="color: var(--muted);">No briefings generated yet.</p>
+      {% endif %}
+    </section>
+    <footer>Updated: <code>{{ updated_at }}</code></footer>
+  </main>
+</body>
+</html>

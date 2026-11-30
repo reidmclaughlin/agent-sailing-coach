@@ -1,0 +1,734 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>{% if wb.timeline_resolution == "1h" %}1-Hour Forecast Timeline{% else %}15-Minute Forecast Timeline{% endif %} — {{ briefing.regatta_name }}</title>
+  <style>
+    :root {
+      --navy-900: #0b1f3a;
+      --navy-800: #132f54;
+      --navy-700: #1d4475;
+      --ocean: #0e7490;
+      --sky: #e0f2fe;
+      --bg: #f4f7fb;
+      --card: #ffffff;
+      --border: #d8e2ee;
+      --text: #162436;
+      --muted: #52657d;
+      --warn-bg: #fff8e6;
+      --warn-border: #f59e0b;
+      --danger-bg: #fef2f2;
+      --danger-border: #dc2626;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Helvetica, Arial, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.55;
+    }
+    header.hero {
+      background: linear-gradient(135deg, var(--navy-900), var(--navy-700));
+      color: #ffffff;
+      padding: 1.75rem 1.25rem 2rem;
+      border-bottom: 4px solid var(--ocean);
+    }
+    .container {
+      max-width: 1140px;
+      margin: 0 auto;
+      padding: 0 1rem;
+    }
+    .nav-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.75rem;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 0.88rem;
+      margin-bottom: 1rem;
+      opacity: 0.92;
+    }
+    .nav-bar a {
+      color: #bae6fd;
+      text-decoration: none;
+    }
+    .nav-bar a:hover { text-decoration: underline; }
+    .phase-pill {
+      display: inline-block;
+      padding: 0.25rem 0.7rem;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      font-weight: 700;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      background: #0e7490;
+      border: 1px solid #67e8f9;
+      margin-bottom: 0.5rem;
+    }
+    h1 {
+      margin: 0.25rem 0 0.4rem;
+      font-size: clamp(1.5rem, 2.8vw, 2.1rem);
+      line-height: 1.2;
+    }
+    .subhead {
+      margin: 0;
+      color: #dbeafe;
+      font-size: 0.96rem;
+    }
+    main {
+      padding: 1.5rem 0 3rem;
+    }
+    .page-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.6rem;
+      align-items: center;
+      justify-content: space-between;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 0.65rem 0.85rem;
+      margin-bottom: 1.15rem;
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+    }
+    .page-tabs-group {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+      align-items: center;
+    }
+    .page-tab {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.35rem;
+      padding: 0.45rem 0.9rem;
+      border-radius: 8px;
+      font-size: 0.9rem;
+      font-weight: 600;
+      text-decoration: none;
+      border: 1px solid var(--border);
+      color: var(--navy-800);
+      background: #f8fbff;
+    }
+    .page-tab:hover {
+      background: var(--sky);
+      border-color: var(--ocean);
+    }
+    .page-tab.active {
+      background: var(--navy-800);
+      color: #ffffff;
+      border-color: var(--navy-800);
+    }
+    .page-tabs-note {
+      font-size: 0.8rem;
+      color: var(--muted);
+    }
+    .alert {
+      border-radius: 10px;
+      padding: 0.95rem 1.1rem;
+      margin-bottom: 1.15rem;
+      border-left: 5px solid;
+    }
+    .alert-danger {
+      background: var(--danger-bg);
+      border-color: var(--danger-border);
+    }
+    .alert h3 { margin: 0 0 0.4rem; font-size: 1rem; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 1.15rem 1.25rem;
+      margin-bottom: 1.15rem;
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+    }
+    .card h2 {
+      margin: 0 0 0.75rem;
+      font-size: 1.15rem;
+      color: var(--navy-900);
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 0.45rem;
+    }
+    .weather-summary-bar {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+      gap: 0.65rem;
+      margin: 0.5rem 0 0.9rem;
+    }
+    .weather-metric {
+      background: #f8fbff;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0.6rem 0.75rem;
+    }
+    .weather-metric .label {
+      font-size: 0.72rem;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+      font-weight: 700;
+    }
+    .weather-metric .value {
+      font-size: 0.98rem;
+      font-weight: 700;
+      color: var(--navy-900);
+      margin-top: 0.15rem;
+    }
+    .badge {
+      display: inline-block;
+      padding: 0.15rem 0.5rem;
+      border-radius: 6px;
+      font-size: 0.78rem;
+      font-weight: 600;
+      background: #e2e8f0;
+      color: var(--navy-900);
+      margin-right: 0.35rem;
+    }
+    .table-scroll {
+      overflow-x: auto;
+      margin-top: 0.65rem;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+    }
+    table.weather-table {
+      font-size: 0.86rem;
+      min-width: 700px;
+    }
+    table.weather-table th, table.weather-table td {
+      text-align: left;
+      padding: 0.45rem 0.58rem;
+      border-bottom: 1px solid var(--border);
+      white-space: nowrap;
+    }
+    table.weather-table th {
+      background: #eef4fa;
+      color: var(--navy-900);
+      font-weight: 700;
+    }
+    table.weather-table td.cond-col {
+      white-space: normal;
+      min-width: 120px;
+    }
+    tr.warning-signal-row {
+      background: var(--sky);
+      font-weight: 700;
+    }
+    .wind-pill {
+      display: inline-block;
+      padding: 0.1rem 0.45rem;
+      border-radius: 999px;
+      font-weight: 700;
+      font-size: 0.82rem;
+    }
+    .wind-light { background: #e0f2fe; color: #0369a1; }
+    .wind-mod { background: #dcfce7; color: #166534; }
+    .wind-fresh { background: #fef3c7; color: #92400e; }
+    .wind-strong { background: #fee2e2; color: #991b1b; }
+    .wind-arrow {
+      display: inline-block;
+      font-weight: 700;
+      margin-right: 0.25rem;
+      color: var(--navy-700);
+    }
+    .weather-meta-note {
+      font-size: 0.82rem;
+      color: var(--muted);
+      margin-top: 0.75rem;
+    }
+    .wind-chart-wrap {
+      margin: 0.9rem 0 1.15rem;
+      padding: 0.9rem 1rem 0.75rem;
+      background: #fafcff;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+    }
+    .wind-chart-header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.6rem;
+      margin-bottom: 0.55rem;
+    }
+    .wind-chart-title {
+      margin: 0;
+      font-size: 0.98rem;
+      font-weight: 700;
+      color: var(--navy-900);
+    }
+    .wind-chart-legend {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.85rem;
+      align-items: center;
+      font-size: 0.8rem;
+      color: var(--muted);
+    }
+    .legend-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.35rem;
+      white-space: nowrap;
+    }
+    .legend-swatch {
+      display: inline-block;
+      width: 16px;
+      height: 3px;
+      border-radius: 2px;
+    }
+    .legend-swatch.dashed {
+      background: transparent;
+      border-top: 2.5px dashed #d97706;
+      height: 0;
+    }
+    .legend-swatch.warn-dash {
+      background: transparent;
+      border-top: 2px dashed #0284c7;
+      height: 0;
+    }
+    .wind-chart-readout {
+      min-height: 1.45rem;
+      font-size: 0.82rem;
+      color: var(--navy-800);
+      background: #eef4fa;
+      border-radius: 6px;
+      padding: 0.28rem 0.65rem;
+      margin-bottom: 0.45rem;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.65rem;
+      align-items: center;
+    }
+    .wind-chart-svg {
+      width: 100%;
+      height: auto;
+      display: block;
+      overflow: visible;
+    }
+    .wind-chart-caption {
+      margin: 0.4rem 0 0;
+      font-size: 0.78rem;
+      color: var(--muted);
+    }
+    ul {
+      margin: 0.35rem 0 0;
+      padding-left: 1.2rem;
+    }
+    li { margin-bottom: 0.35rem; }
+    footer {
+      margin-top: 1.5rem;
+      padding-top: 1rem;
+      border-top: 1px solid var(--border);
+      font-size: 0.82rem;
+      color: var(--muted);
+    }
+    a { color: var(--ocean); }
+    @media print {
+      body { background: #ffffff; }
+      header.hero { background: #0b1f3a !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+      .nav-bar, .page-tabs { display: none; }
+      .card { box-shadow: none; break-inside: avoid; }
+    }
+  </style>
+</head>
+<body>
+  <header class="hero">
+    <div class="container">
+      <div class="nav-bar">
+        <div>
+          <a href="{{ default_back_href }}" data-back-briefing>&larr; Back to Briefing</a>
+          &nbsp;|&nbsp;
+          {% if boat_subpath_prefix %}
+          <a href="index.html">All {{ briefing.boat_name_focus or "Boat" }} Briefings</a>
+          &nbsp;|&nbsp;
+          {% endif %}
+          <a href="{{ regatta_hub_href | default('index.html') }}">All Briefings for {{ briefing.regatta_name }}</a>
+          &nbsp;|&nbsp;
+          <a href="{{ master_hub_href | default('../../index.html') }}">Master Regatta Hub</a>
+        </div>
+        <div>
+          {% if course_page_href %}
+          <a href="{{ course_page_href }}" data-course-link>Course, Marks &amp; Diagrams</a> &middot;
+          {% endif %}
+          {% if tides_currents_page_href %}
+          <a href="{{ tides_currents_page_href }}" data-ref-link>Tides &amp; Currents Details</a> &middot;
+          {% endif %}
+          {% if quick_tune_page_href %}
+          <a href="{{ quick_tune_page_href }}" data-ref-link>Quick-Tune Reference</a> &middot;
+          {% endif %}
+          {% if tuning_patterns_page_href %}
+          <a href="{{ tuning_patterns_page_href }}" data-ref-link>Pattern Adjustments</a> &middot;
+          {% endif %}
+          <a href="{{ briefing.regatta_summary.official_notice_board_url or briefing.event_url }}" target="_blank" rel="noopener">Official Notice Board</a>
+        </div>
+      </div>
+
+      <span class="phase-pill">{% if wb.timeline_resolution == "1h" %}1-Hour Forecast Timeline{% else %}15-Minute Forecast Timeline{% endif %}</span>
+      {% if briefing.boat_class_focus %}
+      <span class="phase-pill" style="background: #059669; border-color: #6ee7b7; margin-left: 0.4rem;">
+        Class Focus: {{ briefing.boat_class_focus }}
+      </span>
+      {% endif %}
+      {% if wb.alerts %}
+      <span class="phase-pill" style="background: #dc2626; border-color: #fca5a5; margin-left: 0.4rem;">
+        {{ wb.alerts | length }} Active Alert{% if wb.alerts | length != 1 %}s{% endif %}
+      </span>
+      {% endif %}
+      <h1>
+        {{ wb.forecast_context or ("Next-Day Weather Lookahead" if briefing.phase == "end_of_day" else "Pre-Race Weather Forecast") }}
+        &mdash; {% if wb.timeline_resolution == "1h" %}1-Hour Timeline{% else %}15-Minute Timeline{% endif %}
+      </h1>
+      <p class="subhead">
+        {{ briefing.regatta_name }}
+        {% if wb.target_date %} &middot; Forecast Date: <strong>{{ wb.target_date }}</strong>{% endif %}
+        {% if wb.first_warning_time %} &middot; First Warning: <strong>{{ wb.first_warning_time }}</strong>{% endif %}
+        {% if briefing.boat_name_focus %} &middot; Boat: <strong>{{ briefing.boat_name_focus }}</strong>{% endif %}
+      </p>
+    </div>
+  </header>
+
+  <main class="container">
+    <nav class="page-tabs" aria-label="Briefing Reference Pages">
+      <div class="page-tabs-group">
+        <a class="page-tab" href="{{ default_back_href }}" data-back-briefing>&larr; Briefing Summary</a>
+        <span class="page-tab active" aria-current="page">{% if wb.timeline_resolution == "1h" %}1-Hour Forecast Timeline{% else %}15-Min Forecast Timeline{% endif %}</span>
+        {% if tides_currents_page_href %}
+        <a class="page-tab" href="{{ tides_currents_page_href }}" data-ref-link>Tides &amp; Currents Details</a>
+        {% endif %}
+        {% if course_page_href %}
+        <a class="page-tab" href="{{ course_page_href }}" data-course-link>Course, Marks &amp; Diagrams</a>
+        {% endif %}
+        {% if quick_tune_page_href %}
+        <a class="page-tab" href="{{ quick_tune_page_href }}" data-ref-link>Quick-Tune Reference</a>
+        {% endif %}
+        {% if tuning_patterns_page_href %}
+        <a class="page-tab" href="{{ tuning_patterns_page_href }}" data-ref-link>Tuning Pattern Adjustments</a>
+        {% endif %}
+      </div>
+      <span class="page-tabs-note">Interval-by-interval wind, gust, direction, and conditions table</span>
+    </nav>
+
+    {% if wb.alerts %}
+    <div class="alert alert-danger">
+      <h3>Active Weather Alerts ({{ wb.alerts | length }})</h3>
+      <ul>
+        {% for al in wb.alerts %}
+        <li>
+          <strong>{{ al.event }}</strong>
+          {% if al.sender_name %} ({{ al.sender_name }}){% endif %}
+          {% if al.start_time or al.end_time %}
+            <span class="badge">{{ al.start_time }} &rarr; {{ al.end_time }}</span>
+          {% endif %}
+          {% if al.description %}<br /><span>{{ al.description }}</span>{% endif %}
+        </li>
+        {% endfor %}
+      </ul>
+    </div>
+    {% endif %}
+
+    <section class="card" id="forecast-timeline">
+      <h2>
+        {% if wb.timeline_resolution == "1h" %}1-Hour Forecast Timeline{% else %}15-Minute Forecast Timeline{% endif %} ({{ wb.timezone }})
+        <span class="badge">{{ wb.timeline | length }} interval{% if wb.timeline | length != 1 %}s{% endif %}</span>
+      </h2>
+
+      {% if wb.headline_summary %}
+      <p style="margin-top: 0;">{{ wb.headline_summary }}</p>
+      {% endif %}
+
+      <div class="weather-summary-bar">
+        <div class="weather-metric">
+          <div class="label">Wind Speed</div>
+          <div class="value">{{ wb.wind_range_kts or "—" }}</div>
+        </div>
+        <div class="weather-metric">
+          <div class="label">Wind Direction</div>
+          <div class="value">{{ wb.dominant_wind_dir or "—" }}</div>
+        </div>
+        <div class="weather-metric">
+          <div class="label">Temperature</div>
+          <div class="value">{{ wb.temp_range_f or "—" }}</div>
+        </div>
+        <div class="weather-metric">
+          <div class="label">Min Visibility</div>
+          <div class="value">{% if wb.min_visibility_nm is not none %}{{ "%.1f"|format(wb.min_visibility_nm) }} nm{% else %}—{% endif %}</div>
+        </div>
+      </div>
+
+      {% if wind_chart %}
+      <div class="wind-chart-wrap" id="wind-trend-chart">
+        <div class="wind-chart-header">
+          <h3 class="wind-chart-title">Wind Speed &amp; Direction Trends ({{ wb.timezone }})</h3>
+          <div class="wind-chart-legend" aria-label="Chart Legend">
+            <span class="legend-item"><span class="legend-swatch" style="background:#0e7490;"></span>Sustained (kt)</span>
+            {% if wind_chart.has_gusts %}
+            <span class="legend-item"><span class="legend-swatch dashed"></span>Gusts (kt)</span>
+            {% endif %}
+            <span class="legend-item"><span class="legend-swatch" style="background:#1d4475;"></span>Direction (&deg;T)</span>
+            {% if wind_chart.first_warning %}
+            <span class="legend-item"><span class="legend-swatch warn-dash"></span>First Warning</span>
+            {% endif %}
+          </div>
+        </div>
+
+        <div class="wind-chart-readout" id="wind-chart-readout" aria-live="polite">
+          <span>Hover or tap any interval on the chart to inspect exact wind speed, gust, and direction.</span>
+        </div>
+
+        <svg class="wind-chart-svg" viewBox="0 0 {{ wind_chart.width }} {{ wind_chart.height }}" role="img" aria-label="Wind speed, gusts, and direction trends across the forecast window">
+          <defs>
+            <linearGradient id="sustainedFill" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="#0e7490" stop-opacity="0.22" />
+              <stop offset="100%" stop-color="#0e7490" stop-opacity="0.02" />
+            </linearGradient>
+          </defs>
+
+          <!-- Top Panel: Wind Speed & Gusts -->
+          <text x="{{ wind_chart.pad_left }}" y="16" font-size="11.5" font-weight="700" fill="#132f54">Wind Speed &amp; Gusts (kt)</text>
+          {% for tick in wind_chart.speed_ticks %}
+          <line x1="{{ wind_chart.pad_left }}" y1="{{ tick.y }}" x2="{{ wind_chart.plot_right }}" y2="{{ tick.y }}" stroke="{% if tick.value == 0 %}#cbd5e1{% else %}#e2e8f0{% endif %}" stroke-width="1" />
+          <text x="{{ wind_chart.pad_left - 8 }}" y="{{ tick.y + 4 }}" text-anchor="end" font-size="11" fill="#52657d">{{ tick.label }}</text>
+          {% endfor %}
+
+          {% for xt in wind_chart.x_ticks %}
+          <line x1="{{ xt.x }}" y1="{{ wind_chart.speed_top }}" x2="{{ xt.x }}" y2="{{ wind_chart.speed_bottom }}" stroke="#f1f5f9" stroke-width="1" />
+          <line x1="{{ xt.x }}" y1="{{ wind_chart.dir_top }}" x2="{{ xt.x }}" y2="{{ wind_chart.dir_bottom }}" stroke="#f1f5f9" stroke-width="1" />
+          {% endfor %}
+
+          {% if wind_chart.sustained_area %}
+          <polygon points="{{ wind_chart.sustained_area }}" fill="url(#sustainedFill)" />
+          {% endif %}
+          {% for band_poly in wind_chart.gust_band_polygons %}
+          <polygon points="{{ band_poly }}" fill="#f59e0b" fill-opacity="0.14" />
+          {% endfor %}
+
+          {% for gline in wind_chart.gust_polylines %}
+          <polyline points="{{ gline }}" fill="none" stroke="#d97706" stroke-width="2.1" stroke-dasharray="6 4" stroke-linejoin="round" stroke-linecap="round" />
+          {% endfor %}
+          {% if wind_chart.points | length >= 2 %}
+          <polyline points="{{ wind_chart.sustained_line }}" fill="none" stroke="#0e7490" stroke-width="2.75" stroke-linejoin="round" stroke-linecap="round" />
+          {% endif %}
+
+          {% for pt in wind_chart.points %}
+          <circle cx="{{ pt.x }}" cy="{{ pt.speed_y }}" r="3.2" fill="#0e7490" stroke="#ffffff" stroke-width="1" />
+          {% if pt.gust_y is not none %}
+          <circle cx="{{ pt.x }}" cy="{{ pt.gust_y }}" r="2.6" fill="#d97706" stroke="#ffffff" stroke-width="0.9" />
+          {% endif %}
+          {% endfor %}
+
+          <!-- Middle Ribbon: Directional Wind Arrows -->
+          <rect x="{{ wind_chart.pad_left }}" y="{{ wind_chart.arrow_band_top }}" width="{{ wind_chart.plot_right - wind_chart.pad_left }}" height="{{ wind_chart.arrow_band_height }}" rx="5" fill="#f1f6fb" stroke="#d8e2ee" stroke-width="1" />
+          <text x="{{ wind_chart.pad_left - 8 }}" y="{{ wind_chart.arrow_y + 4 }}" text-anchor="end" font-size="10.5" font-weight="600" fill="#52657d">Wind Flow</text>
+          {% for pt in wind_chart.points %}
+          {% if pt.show_arrow %}
+          <g transform="translate({{ pt.x }}, {{ wind_chart.arrow_y }}) rotate({{ pt.arrow_rotate }})">
+            <line x1="0" y1="7" x2="0" y2="-6" stroke="#1d4475" stroke-width="2" stroke-linecap="round" />
+            <polygon points="0,-9 -4,-2 4,-2" fill="#1d4475" />
+          </g>
+          {% endif %}
+          {% endfor %}
+
+          <!-- Bottom Panel: Wind Direction Trend -->
+          <text x="{{ wind_chart.pad_left }}" y="{{ wind_chart.dir_top - 6 }}" font-size="11.5" font-weight="700" fill="#132f54">Wind Direction (&deg;T &middot; Veer &uarr; / Back &darr;)</text>
+          {% for tick in wind_chart.dir_ticks %}
+          <line x1="{{ wind_chart.pad_left }}" y1="{{ tick.y }}" x2="{{ wind_chart.plot_right }}" y2="{{ tick.y }}" stroke="#e2e8f0" stroke-width="1" />
+          <text x="{{ wind_chart.pad_left - 8 }}" y="{{ tick.y + 4 }}" text-anchor="end" font-size="10.5" fill="#52657d">{{ tick.label }}</text>
+          {% endfor %}
+
+          {% if wind_chart.points | length >= 2 %}
+          <polyline points="{{ wind_chart.dir_line }}" fill="none" stroke="#1d4475" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round" />
+          {% endif %}
+          {% for pt in wind_chart.points %}
+          <circle cx="{{ pt.x }}" cy="{{ pt.dir_y }}" r="3" fill="#1d4475" stroke="#ffffff" stroke-width="1" />
+          {% endfor %}
+
+          <!-- First Warning Marker across both panels -->
+          {% if wind_chart.first_warning %}
+          <line x1="{{ wind_chart.first_warning.x }}" y1="{{ wind_chart.speed_top }}" x2="{{ wind_chart.first_warning.x }}" y2="{{ wind_chart.dir_bottom }}" stroke="#0284c7" stroke-width="1.75" stroke-dasharray="4 3" />
+          <rect x="{{ wind_chart.first_warning.pill_x - 54 }}" y="4" width="108" height="18" rx="9" fill="#0284c7" />
+          <text x="{{ wind_chart.first_warning.pill_x }}" y="16.5" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">{{ wind_chart.first_warning.label }}</text>
+          {% endif %}
+
+          <!-- Shared X-Axis Time Labels -->
+          <line x1="{{ wind_chart.pad_left }}" y1="{{ wind_chart.dir_bottom }}" x2="{{ wind_chart.plot_right }}" y2="{{ wind_chart.dir_bottom }}" stroke="#cbd5e1" stroke-width="1" />
+          {% for xt in wind_chart.x_ticks %}
+          <line x1="{{ xt.x }}" y1="{{ wind_chart.dir_bottom }}" x2="{{ xt.x }}" y2="{{ wind_chart.dir_bottom + 5 }}" stroke="#94a3b8" stroke-width="1" />
+          <text x="{{ xt.x }}" y="{{ wind_chart.dir_bottom + 18 }}" text-anchor="middle" font-size="11" font-weight="600" fill="#334155">{{ xt.label }}</text>
+          {% endfor %}
+          <text x="{{ (wind_chart.pad_left + wind_chart.plot_right) / 2 }}" y="{{ wind_chart.height - 6 }}" text-anchor="middle" font-size="10.5" fill="#52657d">Local Time ({{ wb.timezone }})</text>
+
+          <!-- Interactive Hover Crosshair & Hit Targets -->
+          <line id="wind-chart-crosshair" x1="0" y1="{{ wind_chart.speed_top }}" x2="0" y2="{{ wind_chart.dir_bottom }}" stroke="#0e7490" stroke-width="1.25" stroke-opacity="0" pointer-events="none" />
+          {% for pt in wind_chart.points %}
+          <rect
+            class="wind-hit-col"
+            x="{{ pt.hit_x }}"
+            y="{{ wind_chart.speed_top }}"
+            width="{{ pt.hit_w }}"
+            height="{{ wind_chart.dir_bottom - wind_chart.speed_top }}"
+            fill="transparent"
+            tabindex="0"
+            data-x="{{ pt.x }}"
+            data-time="{{ pt.time_label }}"
+            data-speed="{{ '%.1f'|format(pt.speed_kts) }}"
+            data-gust="{% if pt.gust_kts is not none %}{{ '%.1f'|format(pt.gust_kts) }}{% endif %}"
+            data-dir="{{ '%03d'|format(pt.wind_deg) }}&deg; {{ pt.wind_cardinal }}"
+          >
+            <title>{{ pt.time_label }} — Wind {{ '%.1f'|format(pt.speed_kts) }} kt{% if pt.gust_kts is not none %} (Gust {{ '%.1f'|format(pt.gust_kts) }} kt){% endif %} from {{ '%03d'|format(pt.wind_deg) }}° {{ pt.wind_cardinal }}</title>
+          </rect>
+          {% endfor %}
+        </svg>
+
+        <p class="wind-chart-caption">
+          Arrows show wind flow direction (consistent with the table below). Upward direction slope indicates a clockwise right shift (veering); downward indicates a counter-clockwise left shift (backing).
+        </p>
+      </div>
+      {% endif %}
+
+      {% set warn_prefix = wb.first_warning_time[:5] if wb.first_warning_time else "" %}
+      <div class="table-scroll">
+        <table class="weather-table">
+          <thead>
+            <tr>
+              <th>Local Time</th>
+              <th>Wind (kt)</th>
+              <th>Gust (kt)</th>
+              <th>Direction</th>
+              <th>Conditions</th>
+              <th>Precip %</th>
+              <th>Temp / Feels</th>
+              <th>Visibility</th>
+              <th>Pressure</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for step in wb.timeline %}
+            {% set is_warn_row = warn_prefix and step.local_time_label.startswith(warn_prefix) %}
+            {% if step.wind_speed_kts >= 20 %}
+              {% set wind_cls = "wind-strong" %}
+            {% elif step.wind_speed_kts >= 14 %}
+              {% set wind_cls = "wind-fresh" %}
+            {% elif step.wind_speed_kts >= 8 %}
+              {% set wind_cls = "wind-mod" %}
+            {% else %}
+              {% set wind_cls = "wind-light" %}
+            {% endif %}
+            <tr class="{% if is_warn_row %}warning-signal-row{% endif %}">
+              <td>
+                {{ step.local_time_label }}
+                {% if is_warn_row %}<span class="badge">1st Warning</span>{% endif %}
+                {% if step.alert_ids %}<span class="badge" style="background:#fee2e2;color:#991b1b;">Alert</span>{% endif %}
+              </td>
+              <td><span class="wind-pill {{ wind_cls }}">{{ "%.1f"|format(step.wind_speed_kts) }} kt</span></td>
+              <td>{% if step.wind_gust_kts is not none %}{{ "%.1f"|format(step.wind_gust_kts) }} kt{% else %}&mdash;{% endif %}</td>
+              <td>
+                <span class="wind-arrow" style="transform: rotate({{ (step.wind_deg + 180) % 360 }}deg);" title="Wind from {{ step.wind_deg }}&deg; ({{ step.wind_cardinal }})">&#8593;</span>
+                {{ "%03d"|format(step.wind_deg) }}&deg; {{ step.wind_cardinal }}
+              </td>
+              <td class="cond-col">{{ step.weather_description or step.weather_main or "—" }}</td>
+              <td>{% if step.precip_prob_pct is not none %}{{ step.precip_prob_pct }}%{% else %}&mdash;{% endif %}</td>
+              <td>
+                {{ "%.0f"|format(step.temp_f) }}&deg;F
+                {% if step.feels_like_f is not none %}<span style="color:var(--muted);">({{ "%.0f"|format(step.feels_like_f) }}&deg;F)</span>{% endif %}
+              </td>
+              <td>{% if step.visibility_nm is not none %}{{ "%.1f"|format(step.visibility_nm) }} nm{% else %}&mdash;{% endif %}</td>
+              <td>{% if step.pressure_hpa is not none %}{{ step.pressure_hpa }} hPa{% else %}&mdash;{% endif %}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+
+      <p class="weather-meta-note">
+        Source: <code>{{ wb.provider }}</code>
+        {% if wb.window_start and wb.window_end %} &middot; Window: <code>{{ wb.window_start }}</code> to <code>{{ wb.window_end }}</code>{% endif %}
+        {% if wb.fetched_at %} &middot; Fetched: <code>{{ wb.fetched_at }}</code>{% endif %}
+        {% if wb.availability_note %} &middot; {{ wb.availability_note }}{% endif %}
+      </p>
+    </section>
+
+    <nav class="page-tabs" aria-label="Briefing Reference Pages Bottom">
+      <div class="page-tabs-group">
+        <a class="page-tab" href="{{ default_back_href }}" data-back-briefing>&larr; Briefing Summary</a>
+        <span class="page-tab active" aria-current="page">{% if wb.timeline_resolution == "1h" %}1-Hour Forecast Timeline{% else %}15-Min Forecast Timeline{% endif %}</span>
+        {% if tides_currents_page_href %}
+        <a class="page-tab" href="{{ tides_currents_page_href }}" data-ref-link>Tides &amp; Currents Details</a>
+        {% endif %}
+        {% if course_page_href %}
+        <a class="page-tab" href="{{ course_page_href }}" data-course-link>Course, Marks &amp; Diagrams</a>
+        {% endif %}
+        {% if quick_tune_page_href %}
+        <a class="page-tab" href="{{ quick_tune_page_href }}" data-ref-link>Quick-Tune Reference</a>
+        {% endif %}
+        {% if tuning_patterns_page_href %}
+        <a class="page-tab" href="{{ tuning_patterns_page_href }}" data-ref-link>Tuning Pattern Adjustments</a>
+        {% endif %}
+      </div>
+      <a class="page-tab" href="#top" onclick="window.scrollTo({top: 0, behavior: 'smooth'}); return false;">&uarr; Back to Top</a>
+    </nav>
+
+    <footer>
+      <p>
+        <strong>Weather Provider:</strong> <code>{{ wb.provider }}</code>
+        {% if wb.fetched_at %} &middot; <strong>Fetched:</strong> <code>{{ wb.fetched_at }}</code>{% endif %}
+        {% if briefing.generated_at %} &middot; <strong>Generated:</strong> <code>{{ briefing.generated_at }}</code>{% endif %}
+      </p>
+    </footer>
+  </main>
+
+  <script>
+    (function () {
+      try {
+        var params = new URLSearchParams(window.location.search);
+        var fromPage = params.get('from');
+        var boatPrefix = {{ (boat_subpath_prefix | default('')) | tojson }};
+        if (fromPage && /^[A-Za-z0-9_.\-]+\.html$/.test(fromPage)) {
+          document.querySelectorAll('[data-back-briefing]').forEach(function (el) {
+            el.setAttribute('href', fromPage);
+          });
+          document.querySelectorAll('[data-course-link]').forEach(function (el) {
+            var base = el.getAttribute('href').split('?')[0];
+            el.setAttribute('href', base + '?from=' + encodeURIComponent(boatPrefix + fromPage));
+          });
+          document.querySelectorAll('[data-ref-link]').forEach(function (el) {
+            var base = el.getAttribute('href').split('?')[0];
+            el.setAttribute('href', base + '?from=' + encodeURIComponent(fromPage));
+          });
+        }
+      } catch (e) {}
+
+      try {
+        var readout = document.getElementById('wind-chart-readout');
+        var crosshair = document.getElementById('wind-chart-crosshair');
+        var hits = document.querySelectorAll('.wind-hit-col');
+        if (readout && crosshair && hits.length) {
+          var showPoint = function (el) {
+            var x = el.getAttribute('data-x');
+            var t = el.getAttribute('data-time');
+            var spd = el.getAttribute('data-speed');
+            var gst = el.getAttribute('data-gust');
+            var dir = el.getAttribute('data-dir');
+            crosshair.setAttribute('x1', x);
+            crosshair.setAttribute('x2', x);
+            crosshair.setAttribute('stroke-opacity', '0.65');
+            var gustBit = gst ? ' &middot; <strong>Gust:</strong> ' + gst + ' kt' : '';
+            readout.innerHTML =
+              '<span><strong>' + t + '</strong></span>' +
+              '<span><strong>Sustained:</strong> ' + spd + ' kt' + gustBit + '</span>' +
+              '<span><strong>Direction:</strong> ' + dir + '</span>';
+          };
+          hits.forEach(function (el) {
+            el.addEventListener('mouseenter', function () { showPoint(el); });
+            el.addEventListener('focus', function () { showPoint(el); });
+            el.addEventListener('click', function () { showPoint(el); });
+          });
+        }
+      } catch (e) {}
+    })();
+  </script>
+</body>
+</html>

@@ -1,0 +1,447 @@
+<!DOCTYPE html>
+<!-- quick-tune-fingerprint: {{ quick_tune_fingerprint }} -->
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Quick-Tune Reference Settings — {{ bs.boat_name }}{% if bs.boat_class %} ({{ bs.boat_class }}){% endif %}</title>
+  <style>
+    :root {
+      --navy-900: #0b1f3a;
+      --navy-800: #132f54;
+      --navy-700: #1d4475;
+      --ocean: #0e7490;
+      --sky: #e0f2fe;
+      --bg: #f4f7fb;
+      --card: #ffffff;
+      --border: #d8e2ee;
+      --text: #162436;
+      --muted: #52657d;
+      --ok-bg: #ecfdf5;
+      --ok-border: #059669;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Helvetica, Arial, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.55;
+    }
+    header.hero {
+      background: linear-gradient(135deg, var(--navy-900), var(--navy-700));
+      color: #ffffff;
+      padding: 1.75rem 1.25rem 2rem;
+      border-bottom: 4px solid var(--ocean);
+    }
+    .container {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 0 1rem;
+    }
+    .nav-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.75rem;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 0.88rem;
+      margin-bottom: 1rem;
+      opacity: 0.92;
+    }
+    .nav-bar a {
+      color: #bae6fd;
+      text-decoration: none;
+    }
+    .nav-bar a:hover { text-decoration: underline; }
+    .phase-pill {
+      display: inline-block;
+      padding: 0.25rem 0.7rem;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      font-weight: 700;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      background: #0e7490;
+      border: 1px solid #67e8f9;
+      margin-bottom: 0.5rem;
+    }
+    h1 {
+      margin: 0.25rem 0 0.4rem;
+      font-size: clamp(1.5rem, 2.8vw, 2.1rem);
+      line-height: 1.2;
+    }
+    .subhead {
+      margin: 0;
+      color: #dbeafe;
+      font-size: 0.96rem;
+    }
+    main {
+      padding: 1.5rem 0 3rem;
+    }
+    .page-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.6rem;
+      align-items: center;
+      justify-content: space-between;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 0.65rem 0.85rem;
+      margin-bottom: 1.15rem;
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+    }
+    .page-tabs-group {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+      align-items: center;
+    }
+    .page-tab {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.35rem;
+      padding: 0.45rem 0.9rem;
+      border-radius: 8px;
+      font-size: 0.9rem;
+      font-weight: 600;
+      text-decoration: none;
+      border: 1px solid var(--border);
+      color: var(--navy-800);
+      background: #f8fbff;
+    }
+    .page-tab:hover {
+      background: var(--sky);
+      border-color: var(--ocean);
+    }
+    .page-tab.active {
+      background: var(--navy-800);
+      color: #ffffff;
+      border-color: var(--navy-800);
+    }
+    .page-tabs-note {
+      font-size: 0.8rem;
+      color: var(--muted);
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 1.15rem 1.25rem;
+      margin-bottom: 1.15rem;
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+    }
+    .card h2 {
+      margin: 0 0 0.75rem;
+      font-size: 1.15rem;
+      color: var(--navy-900);
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 0.45rem;
+    }
+    .card h3 {
+      margin: 0 0 0.45rem;
+      font-size: 0.98rem;
+      color: var(--navy-800);
+    }
+    .summary-bar {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+      gap: 0.65rem;
+      margin-bottom: 1.15rem;
+    }
+    .summary-metric {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0.7rem 0.85rem;
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+    }
+    .summary-metric .label {
+      font-size: 0.72rem;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+      font-weight: 700;
+    }
+    .summary-metric .value {
+      font-size: 0.98rem;
+      font-weight: 700;
+      color: var(--navy-900);
+      margin-top: 0.15rem;
+    }
+    .highlight-box {
+      background: var(--ok-bg);
+      border-left: 4px solid var(--ok-border);
+      padding: 0.65rem 0.85rem;
+      border-radius: 6px;
+      margin: 0.5rem 0 0.85rem;
+      font-size: 0.92rem;
+    }
+    .badge {
+      display: inline-block;
+      padding: 0.15rem 0.5rem;
+      border-radius: 6px;
+      font-size: 0.78rem;
+      font-weight: 600;
+      background: #e2e8f0;
+      color: var(--navy-900);
+      margin-right: 0.35rem;
+    }
+    ul {
+      margin: 0.25rem 0 0;
+      padding-left: 1.1rem;
+    }
+    li { margin-bottom: 0.3rem; }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.88rem;
+    }
+    th, td {
+      text-align: left;
+      vertical-align: top;
+      padding: 0.55rem 0.6rem;
+      border-bottom: 1px solid var(--border);
+    }
+    th {
+      background: #eef4fa;
+      color: var(--navy-900);
+      font-weight: 700;
+    }
+    tbody tr:target {
+      background: var(--sky);
+      outline: 2px solid var(--ocean);
+    }
+    .table-scroll {
+      overflow-x: auto;
+      margin-top: 0.5rem;
+    }
+    .meta-note {
+      font-size: 0.84rem;
+      color: var(--muted);
+      margin-top: 0.6rem;
+    }
+    footer {
+      margin-top: 1.5rem;
+      padding-top: 1rem;
+      border-top: 1px solid var(--border);
+      font-size: 0.82rem;
+      color: var(--muted);
+    }
+    a { color: var(--ocean); }
+    @media print {
+      body { background: #ffffff; }
+      header.hero { background: #0b1f3a !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+      .nav-bar, .page-tabs { display: none; }
+      .card { box-shadow: none; break-inside: avoid; }
+    }
+  </style>
+</head>
+<body>
+  <header class="hero">
+    <div class="container">
+      <div class="nav-bar">
+        <div>
+          <a href="{{ default_back_href }}" data-back-briefing>&larr; Back to Briefing</a>
+          &nbsp;|&nbsp;
+          <a href="{{ regatta_hub_href | default('index.html') }}">All Briefings for {{ briefing.regatta_name }}</a>
+          &nbsp;|&nbsp;
+          <a href="{{ master_hub_href | default('../../index.html') }}">Master Regatta Hub</a>
+        </div>
+        <div>
+          {% if course_page_href %}
+          <a href="{{ course_page_href }}" data-course-link>Course, Marks &amp; Diagrams</a> &middot;
+          {% endif %}
+          <a href="{{ briefing.regatta_summary.official_notice_board_url or briefing.event_url }}" target="_blank" rel="noopener">Official Notice Board</a>
+        </div>
+      </div>
+
+      <span class="phase-pill">Boat Tuning Reference</span>
+      {% if bs.boat_class %}
+      <span class="phase-pill" style="background: #059669; border-color: #6ee7b7; margin-left: 0.4rem;">
+        {{ bs.boat_class }}
+      </span>
+      {% endif %}
+      <h1>Quick-Tune Reference Settings &mdash; {{ bs.boat_name }}</h1>
+      <p class="subhead">
+        {{ bs.tuning_guide_title or bs.source_pdf }}
+        {% if bs.sailmaker %} &middot; {{ bs.sailmaker }}{% endif %}
+        {% if bs.rig_gauge_type %} &middot; Gauge: <strong>{{ bs.rig_gauge_type }}</strong>{% endif %}
+      </p>
+    </div>
+  </header>
+
+  <main class="container">
+    <nav class="page-tabs" aria-label="Briefing Reference Pages">
+      <div class="page-tabs-group">
+        <a class="page-tab" href="{{ default_back_href }}" data-back-briefing>&larr; Race Day Briefing</a>
+        {% if course_page_href %}
+        <a class="page-tab" href="{{ course_page_href }}" data-course-link>Course, Marks &amp; Diagrams</a>
+        {% endif %}
+        <span class="page-tab active" aria-current="page">Quick-Tune Reference Settings</span>
+      </div>
+      <span class="page-tabs-note">Shared boat tuning reference &mdash; reused across race days unless tuning guide or boat config changes</span>
+    </nav>
+
+    <section class="summary-bar">
+      <div class="summary-metric">
+        <div class="label">Boat</div>
+        <div class="value">{{ bs.boat_name }}{% if bs.sail_number %} ({{ bs.sail_number }}){% endif %}</div>
+      </div>
+      <div class="summary-metric">
+        <div class="label">Tuning Guide</div>
+        <div class="value">{{ bs.tuning_guide_title or bs.source_pdf }}</div>
+      </div>
+      <div class="summary-metric">
+        <div class="label">Rig Gauge</div>
+        <div class="value">{{ bs.rig_gauge_type or "See Guide" }}</div>
+      </div>
+      <div class="summary-metric">
+        <div class="label">Hull Variant</div>
+        <div class="value">{{ bs.hull_variant_selected or "All" }}</div>
+      </div>
+    </section>
+
+    {% if bs.base_rig_setup %}
+    {% set br = bs.base_rig_setup %}
+    {% if br.mast_butt or br.j_measurement or br.forestay_length or br.mast_rake or br.pre_bend or br.base_shroud_settings or br.preparation_notes %}
+    <section class="card" id="base-rig-reference">
+      <h2>Base Rig Setup &amp; Dockside Measurements</h2>
+      {% if br.mast_butt or br.j_measurement or br.forestay_length or br.mast_rake or br.pre_bend or br.base_shroud_settings %}
+      <div class="highlight-box">
+        {% if br.mast_butt %}<div><strong>Mast Butt:</strong> {{ br.mast_butt }}</div>{% endif %}
+        {% if br.j_measurement %}<div><strong>J Measurement:</strong> {{ br.j_measurement }}</div>{% endif %}
+        {% if br.forestay_length %}<div><strong>Forestay Length:</strong> {{ br.forestay_length }}</div>{% endif %}
+        {% if br.mast_rake %}<div><strong>Mast Rake:</strong> {{ br.mast_rake }}</div>{% endif %}
+        {% if br.pre_bend %}<div><strong>Pre-Bend:</strong> {{ br.pre_bend }}</div>{% endif %}
+        {% if br.base_shroud_settings %}
+        <div style="margin-top: 0.3rem;">
+          <strong>Base Shroud Settings:</strong>
+          {% for r in br.base_shroud_settings %}
+            <span><strong>{{ r.control }}:</strong> {{ r.setting }}{% if r.notes %} ({{ r.notes }}){% endif %}</span>{% if not loop.last %} &middot; {% endif %}
+          {% endfor %}
+        </div>
+        {% endif %}
+      </div>
+      {% endif %}
+      {% if br.preparation_notes %}
+      <h3>Rigging &amp; Boat Preparation Highlights</h3>
+      <ul>
+        {% for note in br.preparation_notes %}
+        <li>{{ note }}</li>
+        {% endfor %}
+      </ul>
+      {% endif %}
+    </section>
+    {% endif %}
+    {% endif %}
+
+    {% if bands %}
+    <section class="card" id="quick-tune-table">
+      <h2>
+        Quick-Tune Reference Settings (All Wind Bands)
+        <span class="badge">{{ bands | length }} band{% if bands | length != 1 %}s{% endif %}</span>
+      </h2>
+      <div class="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>Band (Wind)</th>
+              <th>Hull / Suite</th>
+              <th>Rig Settings</th>
+              <th>Mainsail</th>
+              <th>Jib</th>
+              <th>Downwind</th>
+              <th>Crew Weight</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for band in bands %}
+            <tr id="{{ band | quick_tune_band_anchor }}">
+              <td>
+                <strong>{{ band.band_name }}</strong><br />
+                <span style="color: var(--muted); font-size: 0.84rem;">
+                  {{ "%g"|format(band.wind_min_kts) }}{% if band.wind_max_kts is not none %}&ndash;{{ "%g"|format(band.wind_max_kts) }} kt{% else %}+ kt{% endif %}
+                </span>
+              </td>
+              <td>{{ band.hull_variant }} / {{ band.sail_suite }}</td>
+              <td>
+                {% if band.rig_settings %}
+                <ul>
+                  {% for r in band.rig_settings %}<li><strong>{{ r.control }}:</strong> {{ r.setting }}{% if r.notes %} ({{ r.notes }}){% endif %}</li>{% endfor %}
+                </ul>
+                {% else %}&mdash;{% endif %}
+              </td>
+              <td>
+                {% if band.mainsail_setup %}
+                <ul>
+                  {% for r in band.mainsail_setup %}<li><strong>{{ r.control }}:</strong> {{ r.setting }}{% if r.notes %} ({{ r.notes }}){% endif %}</li>{% endfor %}
+                </ul>
+                {% else %}&mdash;{% endif %}
+              </td>
+              <td>
+                {% if band.jib_setup %}
+                <ul>
+                  {% for r in band.jib_setup %}<li><strong>{{ r.control }}:</strong> {{ r.setting }}{% if r.notes %} ({{ r.notes }}){% endif %}</li>{% endfor %}
+                </ul>
+                {% else %}&mdash;{% endif %}
+              </td>
+              <td>
+                {% if band.downwind_setup %}
+                <ul>
+                  {% for r in band.downwind_setup %}<li><strong>{{ r.control }}:</strong> {{ r.setting }}{% if r.notes %} ({{ r.notes }}){% endif %}</li>{% endfor %}
+                </ul>
+                {% else %}&mdash;{% endif %}
+              </td>
+              <td>{{ band.crew_weight_placement or "—" }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% if bs.custom_notes %}
+      <p class="meta-note"><strong>Boat Configuration Notes:</strong> {{ bs.custom_notes }}</p>
+      {% endif %}
+    </section>
+    {% endif %}
+
+    <nav class="page-tabs" aria-label="Briefing Reference Pages Bottom">
+      <div class="page-tabs-group">
+        <a class="page-tab" href="{{ default_back_href }}" data-back-briefing>&larr; Race Day Briefing</a>
+        {% if course_page_href %}
+        <a class="page-tab" href="{{ course_page_href }}" data-course-link>Course, Marks &amp; Diagrams</a>
+        {% endif %}
+        <span class="page-tab active" aria-current="page">Quick-Tune Reference Settings</span>
+      </div>
+      <a class="page-tab" href="#top" onclick="window.scrollTo({top: 0, behavior: 'smooth'}); return false;">&uarr; Back to Top</a>
+    </nav>
+
+    <footer>
+      <p>
+        <strong>Source Tuning Guide:</strong> <code>{{ bs.source_pdf }}</code>
+        {% if quick_tune_fingerprint %} &middot; <strong>Revision:</strong> <code>{{ quick_tune_fingerprint[:12] }}</code>{% endif %}
+      </p>
+    </footer>
+  </main>
+
+  <script>
+    (function () {
+      try {
+        var params = new URLSearchParams(window.location.search);
+        var fromPage = params.get('from');
+        var boatPrefix = {{ (boat_subpath_prefix | default('')) | tojson }};
+        if (fromPage && /^[A-Za-z0-9_.\-]+\.html$/.test(fromPage)) {
+          document.querySelectorAll('[data-back-briefing]').forEach(function (el) {
+            el.setAttribute('href', fromPage);
+          });
+          document.querySelectorAll('[data-course-link]').forEach(function (el) {
+            var base = el.getAttribute('href').split('?')[0];
+            el.setAttribute('href', base + '?from=' + encodeURIComponent(boatPrefix + fromPage));
+          });
+        }
+      } catch (e) {}
+    })();
+  </script>
+</body>
+</html>

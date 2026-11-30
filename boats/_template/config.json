@@ -1,0 +1,29 @@
+{
+  "boat_name": "Example Boat",
+  "boat_class": "J/105",
+  "sail_number": "USA 000",
+  "hull_construction": "",
+  "tuning_guide": {
+    "pdf_path": "working/DOYLEJ105TuningGuide.pdf",
+    "sailmaker": "Doyle Sailmakers",
+    "hull_variant": "",
+    "sail_selection_mode": "auto_by_wind",
+    "rig_gauge": "Loos Gauge",
+    "custom_notes": ""
+  },
+  "sail_inventory": [
+    "All-Purpose (AP) Sails",
+    "Heavy Air Sails",
+    "Class Mainsail (Light & Heavy Top Batten)",
+    "Class Jib",
+    "Class Asymmetric Spinnaker"
+  ],
+  "hosting": {
+    "provider": "cloudflare_pages",
+    "project_name": "example-boat-briefings",
+    "branch": "main",
+    "production_url": "https://example-boat-briefings.pages.dev"
+  },
+  "polars_path": null,
+  "notes": "Copy this folder to boats/<boat_slug>/config.json and customize for your boat."
+}

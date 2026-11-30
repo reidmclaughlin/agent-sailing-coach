@@ -1,0 +1,23 @@
+{
+  "boat_name": "Dragonfly",
+  "boat_class": "J/105",
+  "sail_number": "",
+  "hull_construction": "",
+  "tuning_guide": {
+    "pdf_path": "working/J105_TuningGuide_13xx_north.pdf",
+    "sailmaker": "North Sails",
+    "hull_variant": "",
+    "sail_selection_mode": "auto_by_wind",
+    "rig_gauge": "Loos RT-10",
+    "custom_notes": ""
+  },
+  "sail_inventory": [],
+  "hosting": {
+    "provider": "cloudflare_pages",
+    "project_name": "dragonfly-briefings",
+    "branch": "dev",
+    "production_url": "https://dragonfly-briefings.pages.dev"
+  },
+  "polars_path": null,
+  "notes": ""
+}

@@ -1,0 +1,19 @@
+# Secrets & local tool state
+.env
+.env.*
+!.env.example
+.wrangler/
+
+# Python environments & caches
+.venv/
+.pytest_cache/
+.cache/
+__pycache__/
+*.py[cod]
+
+# Generated & local data artifacts
+working/*
+regattas/*
+dist/*
+boats/_cache/
+

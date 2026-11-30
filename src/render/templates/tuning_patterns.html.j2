@@ -1,0 +1,338 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Matched Tuning Pattern Adjustments — {{ bs.boat_name }}{% if bs.boat_class %} ({{ bs.boat_class }}){% endif %}</title>
+  <style>
+    :root {
+      --navy-900: #0b1f3a;
+      --navy-800: #132f54;
+      --navy-700: #1d4475;
+      --ocean: #0e7490;
+      --sky: #e0f2fe;
+      --bg: #f4f7fb;
+      --card: #ffffff;
+      --border: #d8e2ee;
+      --text: #162436;
+      --muted: #52657d;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Helvetica, Arial, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.55;
+    }
+    header.hero {
+      background: linear-gradient(135deg, var(--navy-900), var(--navy-700));
+      color: #ffffff;
+      padding: 1.75rem 1.25rem 2rem;
+      border-bottom: 4px solid var(--ocean);
+    }
+    .container {
+      max-width: 1080px;
+      margin: 0 auto;
+      padding: 0 1rem;
+    }
+    .nav-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.75rem;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 0.88rem;
+      margin-bottom: 1rem;
+      opacity: 0.92;
+    }
+    .nav-bar a {
+      color: #bae6fd;
+      text-decoration: none;
+    }
+    .nav-bar a:hover { text-decoration: underline; }
+    .phase-pill {
+      display: inline-block;
+      padding: 0.25rem 0.7rem;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      font-weight: 700;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      background: #0e7490;
+      border: 1px solid #67e8f9;
+      margin-bottom: 0.5rem;
+    }
+    h1 {
+      margin: 0.25rem 0 0.4rem;
+      font-size: clamp(1.5rem, 2.8vw, 2.1rem);
+      line-height: 1.2;
+    }
+    .subhead {
+      margin: 0;
+      color: #dbeafe;
+      font-size: 0.96rem;
+    }
+    main {
+      padding: 1.5rem 0 3rem;
+    }
+    .page-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.6rem;
+      align-items: center;
+      justify-content: space-between;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 0.65rem 0.85rem;
+      margin-bottom: 1.15rem;
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+    }
+    .page-tabs-group {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+      align-items: center;
+    }
+    .page-tab {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.35rem;
+      padding: 0.45rem 0.9rem;
+      border-radius: 8px;
+      font-size: 0.9rem;
+      font-weight: 600;
+      text-decoration: none;
+      border: 1px solid var(--border);
+      color: var(--navy-800);
+      background: #f8fbff;
+    }
+    .page-tab:hover {
+      background: var(--sky);
+      border-color: var(--ocean);
+    }
+    .page-tab.active {
+      background: var(--navy-800);
+      color: #ffffff;
+      border-color: var(--navy-800);
+    }
+    .page-tabs-note {
+      font-size: 0.8rem;
+      color: var(--muted);
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 1.15rem 1.25rem;
+      margin-bottom: 1.15rem;
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+    }
+    .card h2 {
+      margin: 0 0 0.75rem;
+      font-size: 1.15rem;
+      color: var(--navy-900);
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 0.45rem;
+    }
+    .card h3 {
+      margin: 0 0 0.45rem;
+      font-size: 0.98rem;
+      color: var(--navy-800);
+    }
+    .division-card {
+      border: 1px solid var(--border);
+      border-left: 4px solid var(--ocean);
+      border-radius: 8px;
+      padding: 0.9rem 1rem;
+      margin-bottom: 0.85rem;
+      background: #fafcff;
+    }
+    .badge {
+      display: inline-block;
+      padding: 0.15rem 0.5rem;
+      border-radius: 6px;
+      font-size: 0.78rem;
+      font-weight: 600;
+      background: #e2e8f0;
+      color: var(--navy-900);
+      margin-right: 0.35rem;
+    }
+    ul {
+      margin: 0.35rem 0 0;
+      padding-left: 1.2rem;
+    }
+    li { margin-bottom: 0.35rem; }
+    footer {
+      margin-top: 1.5rem;
+      padding-top: 1rem;
+      border-top: 1px solid var(--border);
+      font-size: 0.82rem;
+      color: var(--muted);
+    }
+    a { color: var(--ocean); }
+    @media print {
+      body { background: #ffffff; }
+      header.hero { background: #0b1f3a !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+      .nav-bar, .page-tabs { display: none; }
+      .card, .division-card { box-shadow: none; break-inside: avoid; }
+    }
+  </style>
+</head>
+<body>
+  <header class="hero">
+    <div class="container">
+      <div class="nav-bar">
+        <div>
+          <a href="{{ default_back_href }}" data-back-briefing>&larr; Back to Race Day Briefing</a>
+          &nbsp;|&nbsp;
+          <a href="{{ regatta_hub_href | default('index.html') }}">All Briefings for {{ briefing.regatta_name }}</a>
+          &nbsp;|&nbsp;
+          <a href="{{ master_hub_href | default('../../index.html') }}">Master Regatta Hub</a>
+        </div>
+        <div>
+          {% if forecast_timeline_page_href %}
+          <a href="{{ forecast_timeline_page_href }}" data-ref-link>Forecast Timeline</a> &middot;
+          {% endif %}
+          {% if tides_currents_page_href %}
+          <a href="{{ tides_currents_page_href }}" data-ref-link>Tides &amp; Currents Details</a> &middot;
+          {% endif %}
+          {% if course_page_href %}
+          <a href="{{ course_page_href }}" data-course-link>Course, Marks &amp; Diagrams</a> &middot;
+          {% endif %}
+          {% if quick_tune_page_href %}
+          <a href="{{ quick_tune_page_href }}" data-ref-link>Quick-Tune Reference</a> &middot;
+          {% endif %}
+          <a href="{{ briefing.regatta_summary.official_notice_board_url or briefing.event_url }}" target="_blank" rel="noopener">Official Notice Board</a>
+        </div>
+      </div>
+
+      <span class="phase-pill">On-Water Tuning Reference</span>
+      {% if bs.boat_class %}
+      <span class="phase-pill" style="background: #059669; border-color: #6ee7b7; margin-left: 0.4rem;">
+        {{ bs.boat_class }}
+      </span>
+      {% endif %}
+      <h1>Matched Tuning Guide Pattern Adjustments &mdash; {{ bs.boat_name }}</h1>
+      <p class="subhead">
+        {{ briefing.regatta_name }}
+        {% if briefing.target_date %} &middot; Race Date: <strong>{{ briefing.target_date }}</strong>{% endif %}
+        {% if bs.forecast_wind_summary %} &middot; {{ bs.forecast_wind_summary }}{% endif %}
+      </p>
+    </div>
+  </header>
+
+  <main class="container">
+    <nav class="page-tabs" aria-label="Briefing Reference Pages">
+      <div class="page-tabs-group">
+        <a class="page-tab" href="{{ default_back_href }}" data-back-briefing>&larr; Race Day Briefing</a>
+        {% if forecast_timeline_page_href %}
+        <a class="page-tab" href="{{ forecast_timeline_page_href }}" data-ref-link>{% if briefing.weather_briefing and briefing.weather_briefing.timeline_resolution == "1h" %}1-Hour Forecast Timeline{% else %}15-Min Forecast Timeline{% endif %}</a>
+        {% endif %}
+        {% if tides_currents_page_href %}
+        <a class="page-tab" href="{{ tides_currents_page_href }}" data-ref-link>Tides &amp; Currents Details</a>
+        {% endif %}
+        {% if course_page_href %}
+        <a class="page-tab" href="{{ course_page_href }}" data-course-link>Course, Marks &amp; Diagrams</a>
+        {% endif %}
+        {% if quick_tune_page_href %}
+        <a class="page-tab" href="{{ quick_tune_page_href }}" data-ref-link>Quick-Tune Reference Settings</a>
+        {% endif %}
+        <span class="page-tab active" aria-current="page">Tuning Pattern Adjustments</span>
+      </div>
+      <span class="page-tabs-note">On-water trim &amp; setup adjustments matched to this race day&apos;s wind patterns</span>
+    </nav>
+
+    {% if bs.wind_analysis and bs.wind_analysis.detected_patterns %}
+    <section class="card" id="detected-patterns">
+      <h2>Detected Forecast Wind Patterns</h2>
+      <ul>
+        {% for pat in bs.wind_analysis.detected_patterns %}
+        <li><strong>{{ pat.label }}:</strong> {{ pat.evidence }}</li>
+        {% endfor %}
+      </ul>
+    </section>
+    {% endif %}
+
+    <section class="card" id="tuning-patterns">
+      <h2>
+        Matched Tuning Guide Pattern Adjustments
+        <span class="badge">{{ bs.matched_patterns | length }} rule{% if bs.matched_patterns | length != 1 %}s{% endif %}</span>
+      </h2>
+      {% for mp in bs.matched_patterns %}
+      <div class="division-card">
+        <h3>
+          {{ mp.matched_rule_title }}
+          <span class="badge" style="background: #e0f2fe; color: #0369a1;">{{ mp.detected_pattern }}</span>
+          {% if mp.source_section %}<span class="badge">{{ mp.source_section }}</span>{% endif %}
+        </h3>
+        {% if mp.forecast_evidence %}
+        <p style="margin: 0.25rem 0 0.45rem; color: var(--muted); font-size: 0.88rem;">
+          <strong>Forecast Evidence:</strong> {{ mp.forecast_evidence }}
+        </p>
+        {% endif %}
+        {% if mp.setup_adjustments %}
+        <ul>
+          {% for adj in mp.setup_adjustments %}
+          <li>{{ adj }}</li>
+          {% endfor %}
+        </ul>
+        {% endif %}
+      </div>
+      {% endfor %}
+    </section>
+
+    <nav class="page-tabs" aria-label="Briefing Reference Pages Bottom">
+      <div class="page-tabs-group">
+        <a class="page-tab" href="{{ default_back_href }}" data-back-briefing>&larr; Race Day Briefing</a>
+        {% if forecast_timeline_page_href %}
+        <a class="page-tab" href="{{ forecast_timeline_page_href }}" data-ref-link>{% if briefing.weather_briefing and briefing.weather_briefing.timeline_resolution == "1h" %}1-Hour Forecast Timeline{% else %}15-Min Forecast Timeline{% endif %}</a>
+        {% endif %}
+        {% if tides_currents_page_href %}
+        <a class="page-tab" href="{{ tides_currents_page_href }}" data-ref-link>Tides &amp; Currents Details</a>
+        {% endif %}
+        {% if course_page_href %}
+        <a class="page-tab" href="{{ course_page_href }}" data-course-link>Course, Marks &amp; Diagrams</a>
+        {% endif %}
+        {% if quick_tune_page_href %}
+        <a class="page-tab" href="{{ quick_tune_page_href }}" data-ref-link>Quick-Tune Reference Settings</a>
+        {% endif %}
+        <span class="page-tab active" aria-current="page">Tuning Pattern Adjustments</span>
+      </div>
+      <a class="page-tab" href="#top" onclick="window.scrollTo({top: 0, behavior: 'smooth'}); return false;">&uarr; Back to Top</a>
+    </nav>
+
+    <footer>
+      <p>
+        <strong>Source Tuning Guide:</strong> <code>{{ bs.source_pdf }}</code>
+        {% if bs.tuning_guide_title %} &middot; {{ bs.tuning_guide_title }}{% endif %}
+        {% if briefing.generated_at %} &middot; <strong>Generated:</strong> <code>{{ briefing.generated_at }}</code>{% endif %}
+      </p>
+    </footer>
+  </main>
+
+  <script>
+    (function () {
+      try {
+        var params = new URLSearchParams(window.location.search);
+        var fromPage = params.get('from');
+        var boatPrefix = {{ (boat_subpath_prefix | default('')) | tojson }};
+        if (fromPage && /^[A-Za-z0-9_.\-]+\.html$/.test(fromPage)) {
+          document.querySelectorAll('[data-back-briefing]').forEach(function (el) {
+            el.setAttribute('href', fromPage);
+          });
+          document.querySelectorAll('[data-course-link]').forEach(function (el) {
+            var base = el.getAttribute('href').split('?')[0];
+            el.setAttribute('href', base + '?from=' + encodeURIComponent(boatPrefix + fromPage));
+          });
+          document.querySelectorAll('[data-ref-link]').forEach(function (el) {
+            var base = el.getAttribute('href').split('?')[0];
+            el.setAttribute('href', base + '?from=' + encodeURIComponent(fromPage));
+          });
+        }
+      } catch (e) {}
+    })();
+  </script>
+</body>
+</html>

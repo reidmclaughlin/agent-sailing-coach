@@ -1,0 +1,1015 @@
+from typing import Literal
+from pydantic import BaseModel, Field
+
+from src.models.boat import (
+    BaseRigSetup,
+    ForecastWindAnalysis,
+    MatchedPatternGuidance,
+    SailSelectionRule,
+    WindConditionSetup,
+)
+
+BriefingPhase = Literal["pre_regatta", "pre_day", "end_of_day"]
+CoordinateSource = Literal["document", "geocoded", "unresolved"]
+
+
+class CoordinateMatch(BaseModel):
+    """A geographic coordinate extracted from regatta text and normalized to signed decimal degrees."""
+
+    raw_text: str = Field(description="Original coordinate text as found in the source document.")
+    latitude: float = Field(description="Signed decimal latitude (-90 to 90).")
+    longitude: float = Field(description="Signed decimal longitude (-180 to 180).")
+    context: str = Field(default="", description="Surrounding text snippet identifying the mark or area.")
+
+
+class VenueLocation(BaseModel):
+    """Normalized regatta venue and racing area location with decimal degrees."""
+
+    venue_name: str = Field(description="Primary venue or host club name (e.g., Annapolis Yacht Club).")
+    organizing_authority: str = Field(default="", description="Organizing authority running the event.")
+    racing_area: str = Field(default="", description="Body of water or racing area (e.g., Spa Creek & Severn River).")
+    city_region: str = Field(default="", description="City, state/province, and country.")
+    latitude: float | None = Field(
+        default=None,
+        description="Signed decimal latitude (e.g., 38.9737). Null only if completely unresolvable.",
+    )
+    longitude: float | None = Field(
+        default=None,
+        description="Signed decimal longitude (e.g., -76.4811). Null only if completely unresolvable.",
+    )
+    coordinate_source: CoordinateSource = Field(
+        default="unresolved",
+        description="How the coordinates were determined: document, geocoded, or unresolved.",
+    )
+    timezone: str = Field(
+        default="America/New_York",
+        description="IANA timezone identifier for the venue (e.g., America/New_York).",
+    )
+
+
+class RaceDaySchedule(BaseModel):
+    """Schedule details for a single racing day within a regatta or series."""
+
+    day_number: int = Field(description="1-based racing day number within the regatta or series.")
+    date: str = Field(description="ISO calendar date YYYY-MM-DD.")
+    day_of_week: str = Field(default="", description="Day of week (e.g., Sunday, Saturday).")
+    first_warning_time: str | None = Field(
+        default=None,
+        description="Scheduled first warning signal in local time (e.g., 12:00 EST or 2026-11-15T12:00:00-05:00).",
+    )
+    scheduled_races: int | None = Field(
+        default=None,
+        description="Number of races scheduled for this day, if stated.",
+    )
+    notes: str = Field(default="", description="Key notes for this day (e.g., harbor start, lunch break, awards).")
+
+
+class RegattaSummary(BaseModel):
+    """Core factual overview of the regatta extracted from official documents and web pages."""
+
+    regatta_name: str = Field(description="Official regatta or series name.")
+    series_or_edition: str = Field(default="", description="Edition, year, or series identifier.")
+    start_date: str | None = Field(default=None, description="First scheduled race date (YYYY-MM-DD).")
+    end_date: str | None = Field(default=None, description="Last scheduled race date (YYYY-MM-DD).")
+    race_days: list[RaceDaySchedule] = Field(
+        default_factory=list,
+        description="Ordered list of all scheduled race days for the regatta or series.",
+    )
+    venue: VenueLocation = Field(description="Venue and racing area location with decimal lat/lon.")
+    eligible_classes: list[str] = Field(
+        default_factory=list,
+        description="Classes or divisions invited/competing in the regatta.",
+    )
+    scoring_and_discards: str = Field(
+        default="",
+        description="Scoring system (e.g., RRS A4 Low Point) and discard/throwout rules.",
+    )
+    official_notice_board_url: str = Field(
+        default="",
+        description="URL of the official notice board or event page.",
+    )
+
+
+class LogisticsChecklist(BaseModel):
+    """Actionable logistics details a racer needs to plan for the next day of racing."""
+
+    vhf_channels: list[str] = Field(
+        default_factory=list,
+        description="Race committee VHF channels, announcement times, and courtesy broadcast rules.",
+    )
+    check_in_and_signals: list[str] = Field(
+        default_factory=list,
+        description="Check-in procedures, shore signal flagpole location, AP/postponement procedures, start sequence.",
+    )
+    safety_and_equipment: list[str] = Field(
+        default_factory=list,
+        description="Mandatory PFD rules, minimum crew/weight, SER category, VHF carriage, sail/pole restrictions.",
+    )
+    course_and_marks: list[str] = Field(
+        default_factory=list,
+        description="Course types, mark descriptions, starting/finishing line details, restricted areas.",
+    )
+    docking_parking_and_social: list[str] = Field(
+        default_factory=list,
+        description="Docking restrictions, lunch between races, clubhouse/social events, parking/launch notes.",
+    )
+    penalties_and_protests: list[str] = Field(
+        default_factory=list,
+        description="Penalty system (e.g., scoring penalty percentages), protest filing deadline, and submission method.",
+    )
+    time_limits: list[str] = Field(
+        default_factory=list,
+        description="Race time limits, finishing window, TLE scoring, and latest warning signal cutoffs.",
+    )
+    amendment_alerts: list[str] = Field(
+        default_factory=list,
+        description="Important changes introduced in NOR or SI amendments that racers must not miss.",
+    )
+
+
+class DivisionStandingSummary(BaseModel):
+    """Concise standings recap for a single class or division."""
+
+    division: str = Field(description="Division or class name (e.g., J/105).")
+    boats_count: int = Field(default=0, description="Number of boats scored in this division.")
+    races_completed: int = Field(default=0, description="Number of races completed so far.")
+    top_boats: list[str] = Field(
+        default_factory=list,
+        description="Top 3-5 boats formatted concisely (e.g., '1. Patriot (Ray Wulff) - 7.0 pts').",
+    )
+    highlighted_boat_summary: str | None = Field(
+        default=None,
+        description="Specific position, score, and race finishes for the user's target boat if specified.",
+    )
+    key_takeaways: str = Field(
+        default="",
+        description="Brief narrative on tight battles, throwout impact, or notable race results.",
+    )
+
+
+class FleetSummary(BaseModel):
+    """Pre-regatta summary of the entered fleet/class (from scratch sheet, without race scores)."""
+
+    class_name: str = Field(description="Designated boat class or fleet summarized (e.g., J/105).")
+    total_boats_entered: int = Field(default=0, description="Number of boats entered in this class/fleet.")
+    start_sequence_note: str = Field(
+        default="",
+        description="Starting order/sequence details from scratch sheet or SI Attachment A (e.g., Start #2, One Design).",
+    )
+    fleet_overview: str = Field(
+        default="",
+        description="Concise 2-3 sentence summary of fleet size, clubs/home ports represented, and class depth.",
+    )
+    entered_boats: list[str] = Field(
+        default_factory=list,
+        description="Formatted list of entered boats (e.g., 'USA 242 — Patriot (Ray Wulff, Annapolis YC)').",
+    )
+
+
+class CourseMark(BaseModel):
+    """A single mark used on the race course."""
+
+    mark_id: str = Field(description="Mark letter, number, or short name (e.g., 'Mark A', 'G \"1\"', 'Start Pin').")
+    description: str = Field(default="", description="Mark appearance/type (e.g., 'Orange inflatable', 'Green Gong #1').")
+    location_or_coordinates: str = Field(
+        default="",
+        description="Approximate location or normalized signed decimal coordinates, if stated.",
+    )
+    rounding_note: str = Field(default="", description="Required rounding side or special restriction, if stated.")
+
+
+class CourseDiagramRef(BaseModel):
+    """Reference to an extracted course diagram image rendered from a regatta PDF."""
+
+    title: str = Field(description="Human-readable diagram title.")
+    image_path: str = Field(description="Relative path from briefings/ to the PNG image (e.g., '../images/SI_Attachment_B_page_1.png').")
+    source_document: str = Field(default="", description="Source PDF title or filename.")
+    caption: str = Field(default="", description="Short caption explaining what the diagram depicts.")
+
+
+class CourseInfo(BaseModel):
+    """Detailed course, marks, and diagram information for pre-race planning."""
+
+    course_area: str = Field(default="", description="Body of water / racing area for the day's courses.")
+    course_selection_procedure: str = Field(
+        default="",
+        description="How and when the Race Committee announces the course (e.g., VHF Ch 71 + starboard whiteboard).",
+    )
+    marks_list: list[CourseMark] = Field(
+        default_factory=list,
+        description="List of marks used for the course (government marks, inflatables/MarkSetBots, start/finish).",
+    )
+    course_descriptions: list[str] = Field(
+        default_factory=list,
+        description="Named courses / course letters / rounding sequences described in SI Attachment B or SIs.",
+    )
+    diagram_images: list[CourseDiagramRef] = Field(
+        default_factory=list,
+        description="Extracted course diagram image references (populated deterministically from course PDFs).",
+    )
+
+
+class WeatherAlert(BaseModel):
+    """Official national/marine weather alert active during the race window."""
+
+    alert_id: str = Field(default="", description="Unique provider alert identifier.")
+    event: str = Field(description="Alert event title (e.g., Small Craft Advisory, Gale Warning).")
+    sender_name: str = Field(default="", description="Issuing meteorological agency (e.g., NWS Baltimore/Washington).")
+    start_time: str = Field(default="", description="ISO-8601 alert start time with local timezone offset.")
+    end_time: str = Field(default="", description="ISO-8601 alert expiration time with local timezone offset.")
+    description: str = Field(default="", description="Full official warning description.")
+    tags: list[str] = Field(default_factory=list, description="Hazard tags (e.g., Wind, Thunderstorm, Marine).")
+
+
+class WeatherTimelineStep(BaseModel):
+    """A single normalized sailing forecast step (15-minute for pre-race, 1-hour for next-day lookahead)."""
+
+    timestamp: str = Field(description="ISO-8601 timestamp with explicit local venue timezone offset.")
+    local_time_label: str = Field(default="", description="Human-readable local time (e.g., 12:00 EST).")
+    wind_speed_kts: float = Field(description="Sustained wind speed in knots.")
+    wind_gust_kts: float | None = Field(default=None, description="Wind gust speed in knots, if available.")
+    wind_deg: int = Field(description="True meteorological wind direction in degrees (0-359, direction wind blows FROM).")
+    wind_cardinal: str = Field(default="", description="16-point compass direction (e.g., NW, SSW).")
+    temp_f: float = Field(description="Air temperature in degrees Fahrenheit.")
+    temp_c: float = Field(description="Air temperature in degrees Celsius.")
+    feels_like_f: float | None = Field(default=None, description="Apparent/feels-like temperature in degrees Fahrenheit.")
+    visibility_nm: float | None = Field(default=None, description="Visibility in nautical miles.")
+    visibility_m: int | None = Field(default=None, description="Visibility in meters.")
+    weather_main: str = Field(default="", description="Short general weather group (e.g., Clear, Clouds, Rain).")
+    weather_description: str = Field(default="", description="Detailed weather condition (e.g., scattered clouds).")
+    precip_prob_pct: int | None = Field(default=None, description="Probability of precipitation (0-100%).")
+    rain_mm_h: float | None = Field(default=None, description="Rain intensity equivalent in mm/h, if present.")
+    pressure_hpa: int | None = Field(default=None, description="Sea-level atmospheric pressure in hPa.")
+    humidity_pct: int | None = Field(default=None, description="Relative humidity (%).")
+    clouds_pct: int | None = Field(default=None, description="Cloud cover (%).")
+    alert_ids: list[str] = Field(default_factory=list, description="Active alert IDs applying to this 15-minute step.")
+
+
+class WeatherBriefing(BaseModel):
+    """Structured pre-race / lookahead weather briefing with 15-minute or 1-hour sailing forecast timeline."""
+
+    provider: str = Field(default="openweathermap_onecall_4.0", description="Weather data provider identifier.")
+    timeline_resolution: Literal["15min", "1h"] = Field(
+        default="15min",
+        description="Timeline step resolution: '15min' for pre-race briefings, '1h' for end-of-day next-day lookahead.",
+    )
+    target_date: str = Field(default="", description="ISO race date (YYYY-MM-DD) covered by this forecast.")
+    forecast_context: str = Field(
+        default="",
+        description="Context label (e.g., 'Race Day 2 Forecast' or 'Next-Day Weather Lookahead').",
+    )
+    first_warning_time: str | None = Field(
+        default=None,
+        description="Scheduled first warning time used to anchor the race window (e.g., 12:00 EST).",
+    )
+    fetched_at: str = Field(default="", description="ISO-8601 timestamp with local timezone offset when forecast was fetched.")
+    latitude: float | None = Field(default=None, description="Signed decimal latitude queried.")
+    longitude: float | None = Field(default=None, description="Signed decimal longitude queried.")
+    timezone: str = Field(default="America/New_York", description="IANA timezone identifier for all local timestamps.")
+    window_start: str = Field(default="", description="ISO-8601 local start of the forecast window.")
+    window_end: str = Field(default="", description="ISO-8601 local end of the forecast window.")
+    headline_summary: str = Field(
+        default="",
+        description="2-3 sentence sailing weather overview synthesizing wind range/trend, shifts, temp, visibility, and gear calls.",
+    )
+    tactical_notes: list[str] = Field(
+        default_factory=list,
+        description="Concise sailing/tactical weather takeaways (wind shift trend, gusts, squalls, visibility, clothing/sails).",
+    )
+    wind_range_kts: str = Field(default="", description="Deterministic wind speed summary (e.g., '10.5–15.8 kt (gusts to 21.0 kt)').")
+    dominant_wind_dir: str = Field(default="", description="Deterministic wind direction summary (e.g., 'NW (305°–330°)').")
+    temp_range_f: str = Field(default="", description="Deterministic temperature range (e.g., '44°F–51°F').")
+    min_visibility_nm: float | None = Field(default=None, description="Minimum visibility across the window in nautical miles.")
+    alerts: list[WeatherAlert] = Field(
+        default_factory=list,
+        description="Active official weather alerts resolved for the race window (populated deterministically).",
+    )
+    timeline: list[WeatherTimelineStep] = Field(
+        default_factory=list,
+        description="15-minute step forecast timeline across the race window (populated deterministically).",
+    )
+    availability_note: str = Field(
+        default="",
+        description="Explicit note if forecast is unavailable, cached, or outside the 48-hour 15-minute horizon.",
+    )
+
+
+class NOAAStationInfo(BaseModel):
+    """Metadata for a selected NOAA CO-OPS tide, current prediction, or live PORTS station."""
+
+    station_id: str = Field(description="NOAA CO-OPS station identifier (e.g., '8575512', 'cb0301', 'ACT4176').")
+    name: str = Field(default="", description="Human-readable NOAA station name.")
+    station_type: str = Field(
+        default="",
+        description="Station classification from NOAA metadata ('R' Reference, 'S' Subordinate, or catalog role).",
+    )
+    state: str = Field(default="", description="US state or territory abbreviation, if provided.")
+    latitude: float = Field(description="Signed decimal latitude of the station.")
+    longitude: float = Field(description="Signed decimal longitude of the station.")
+    distance_nm: float = Field(description="Great-circle Haversine distance from query coordinates in nautical miles.")
+    currbin: int | None = Field(
+        default=None,
+        description="Current prediction bin number from NOAA metadata, if applicable.",
+    )
+    depth_ft: float | None = Field(
+        default=None,
+        description="Sensor/prediction depth in feet below surface, if reported by NOAA.",
+    )
+
+
+class TideEvent(BaseModel):
+    """A single NOAA CO-OPS predicted High or Low tide event (MLLW)."""
+
+    timestamp: str = Field(description="ISO-8601 timestamp with explicit local venue timezone offset.")
+    local_time_label: str = Field(default="", description="Human-readable local time (e.g., '10:42 EST').")
+    event_type: Literal["H", "L"] = Field(description="Tide extremum type: 'H' (High) or 'L' (Low).")
+    height_ft: float = Field(description="Predicted tide height in feet relative to MLLW.")
+    in_race_window: bool = Field(
+        default=False,
+        description="True when the tide event occurs within [window_start, window_end].",
+    )
+
+
+class CurrentTurnEvent(BaseModel):
+    """A single NOAA CO-OPS predicted max flood, max ebb, or slack water event."""
+
+    timestamp: str = Field(description="ISO-8601 timestamp with explicit local venue timezone offset.")
+    local_time_label: str = Field(default="", description="Human-readable local time (e.g., '11:15 EST').")
+    event_type: Literal["flood", "ebb", "slack"] = Field(description="Current turn type: flood, ebb, or slack.")
+    velocity_kts: float = Field(description="Current speed magnitude in knots (>= 0).")
+    signed_velocity_kts: float = Field(
+        default=0.0,
+        description="Signed Velocity_Major from NOAA in knots (+ flood, - ebb, 0 slack).",
+    )
+    direction_deg: float | None = Field(
+        default=None,
+        description="Current set direction in degrees true (direction current flows TOWARD), null for slack.",
+    )
+    mean_flood_dir_deg: float | None = Field(default=None, description="Station mean flood direction in degrees true.")
+    mean_ebb_dir_deg: float | None = Field(default=None, description="Station mean ebb direction in degrees true.")
+    in_race_window: bool = Field(
+        default=False,
+        description="True when the event occurs within [window_start, window_end].",
+    )
+
+
+class HourlyCurrentPoint(BaseModel):
+    """A single hourly predicted current vector from a Reference ('R') NOAA current station."""
+
+    timestamp: str = Field(description="ISO-8601 timestamp with explicit local venue timezone offset.")
+    local_time_label: str = Field(default="", description="Human-readable local time (e.g., '12:00 EST').")
+    state: Literal["flood", "ebb", "slack"] = Field(description="Derived current state: flood, ebb, or slack.")
+    velocity_kts: float = Field(description="Current speed magnitude in knots (>= 0).")
+    signed_velocity_kts: float = Field(
+        default=0.0,
+        description="Signed Velocity_Major from NOAA in knots (+ flood, - ebb).",
+    )
+    direction_deg: float | None = Field(
+        default=None,
+        description="Current set direction in degrees true (direction current flows TOWARD).",
+    )
+    in_race_window: bool = Field(
+        default=False,
+        description="True when this hourly point falls within [window_start, window_end].",
+    )
+
+
+class CurrentStationPredictions(BaseModel):
+    """Predicted current turns (and optional hourly curve for Reference stations) for one NOAA station."""
+
+    station: NOAAStationInfo = Field(description="Selected NOAA current prediction station metadata.")
+    is_local_to_course: bool = Field(
+        default=False,
+        description="True when station.distance_nm <= current_proximity_threshold_nm (default 0.25 nm).",
+    )
+    proximity_note: str = Field(
+        default="",
+        description="Human-readable proximity classification (local on-course vs. distant regional reference).",
+    )
+    max_slack_events: list[CurrentTurnEvent] = Field(
+        default_factory=list,
+        description="Predicted max flood, max ebb, and slack events for the race date.",
+    )
+    hourly_curve_supported: bool = Field(
+        default=False,
+        description="True only for Reference ('R') stations; False for Subordinate ('S') stations.",
+    )
+    hourly_curve: list[HourlyCurrentPoint] = Field(
+        default_factory=list,
+        description="All hourly current predictions for the race date (Reference stations only).",
+    )
+    hourly_race_window: list[HourlyCurrentPoint] = Field(
+        default_factory=list,
+        description="Filtered hourly current predictions falling within [window_start, window_end].",
+    )
+    warnings: list[str] = Field(
+        default_factory=list,
+        description="Station-specific warnings or NOAA API error messages.",
+    )
+
+
+class LiveCurrentObservation(BaseModel):
+    """Real-time observed current vector from the nearest live NOAA PORTS meter (within 15 nm)."""
+
+    station: NOAAStationInfo = Field(description="Selected live NOAA PORTS current station metadata.")
+    timestamp: str = Field(description="ISO-8601 observation timestamp with explicit local timezone offset.")
+    local_time_label: str = Field(default="", description="Human-readable local observation time.")
+    speed_kts: float = Field(description="Observed current speed in knots.")
+    direction_deg: float | None = Field(
+        default=None,
+        description="Observed current set direction in degrees true (direction current flows TOWARD).",
+    )
+    bin_number: int = Field(default=1, description="PORTS acoustic bin number queried (default 1).")
+
+
+class TacticalTideCurrentAnalysis(BaseModel):
+    """Gemini-synthesized four-section Tactical Tide & Current Brief."""
+
+    race_window_timeline: str = Field(
+        default="",
+        description=(
+            "Section 1 — Race Window Timeline: chronological summary of tide turns, slack-water windows, "
+            "and peak flood/ebb velocities (in knots and deg T) during the racing window."
+        ),
+    )
+    starting_strategy_and_line_bias: str = Field(
+        default="",
+        description=(
+            "Section 2 — Starting Strategy & Line Bias: current set/drift cross-referenced against forecast "
+            "wind direction for pin vs. boat end bias, OCS/over-early risk, or sag-back risk."
+        ),
+    )
+    upwind_downwind_relief_strategy: str = Field(
+        default="",
+        description=(
+            "Section 3 — Upwind & Downwind Relief / Conveyor Strategy: shallow shoreline relief vs. main-channel "
+            "favorable conveyor belt on upwind and downwind legs, noting mid-race tide-turn timing shifts."
+        ),
+    )
+    observed_vs_predicted_anomaly: str = Field(
+        default="",
+        description=(
+            "Section 4 — Observed vs. Predicted Anomaly Check: comparison of live PORTS meter readings "
+            "(if available) and recent wind/runoff context against harmonic predictions (early, late, stronger/weaker)."
+        ),
+    )
+
+
+class TidalCurrentBriefing(BaseModel):
+    """Structured NOAA CO-OPS tidal and current payload plus tactical race-day synthesis."""
+
+    provider: str = Field(default="noaa_coops", description="Tide & current data provider identifier.")
+    query_lat: float = Field(description="Signed decimal latitude queried.")
+    query_lon: float = Field(description="Signed decimal longitude queried.")
+    race_date: str = Field(description="Canonical ISO race date (YYYY-MM-DD).")
+    timezone: str = Field(default="America/New_York", description="IANA timezone identifier for local timestamps.")
+    window_start: str = Field(description="ISO-8601 local start timestamp of the racing window.")
+    window_end: str = Field(description="ISO-8601 local end timestamp of the racing window.")
+    window_start_hhmm: str = Field(default="09:00", description="Local HH:MM start of the racing window.")
+    window_end_hhmm: str = Field(default="16:30", description="Local HH:MM end of the racing window.")
+    fetched_at: str = Field(description="ISO-8601 timestamp with local timezone offset when data was retrieved.")
+    tide_station: NOAAStationInfo | None = Field(
+        default=None,
+        description="Nearest NOAA CO-OPS tide prediction station.",
+    )
+    tide_events: list[TideEvent] = Field(
+        default_factory=list,
+        description="Predicted High/Low tide events (MLLW, feet) for the race date.",
+    )
+    current_stations: list[CurrentStationPredictions] = Field(
+        default_factory=list,
+        description="Predictions for up to the 2 nearest distinct NOAA current prediction stations.",
+    )
+    current_proximity_threshold_nm: float = Field(
+        default=0.25,
+        description="Distance threshold in nautical miles distinguishing local on-course vs. distant current stations.",
+    )
+    has_local_current_station: bool = Field(
+        default=False,
+        description="True when at least one current prediction station lies within current_proximity_threshold_nm.",
+    )
+    nearest_current_distance_nm: float | None = Field(
+        default=None,
+        description="Haversine distance in nautical miles to the nearest NOAA current prediction station.",
+    )
+    tactical_weighting: Literal["current_and_tide", "tide_primary_current_summary"] = Field(
+        default="current_and_tide",
+        description=(
+            "Tactical synthesis weighting: 'current_and_tide' when a current station is within 0.25 nm; "
+            "'tide_primary_current_summary' when all current stations are > 0.25 nm away."
+        ),
+    )
+    live_nowcast: LiveCurrentObservation | None = Field(
+        default=None,
+        description="Latest live PORTS current observation if a meter is within 15 nm and race_date is today.",
+    )
+    tactical_analysis: TacticalTideCurrentAnalysis | None = Field(
+        default=None,
+        description="Gemini-synthesized four-section Tactical Tide & Current Brief.",
+    )
+    warnings: list[str] = Field(
+        default_factory=list,
+        description="Non-fatal warnings, cache fallbacks, or NOAA API error messages.",
+    )
+
+
+class CompetitorFeedbackNote(BaseModel):
+    """Structured coaching summary of a single competitor's on-water debrief submission."""
+
+    boat_name: str = Field(description="Competitor or boat name (e.g., 'Velvet Hammer').")
+    day_number: int | None = Field(
+        default=None,
+        description="1-based racing day number this feedback covers (useful when combining multiple prior days).",
+    )
+    race_date: str | None = Field(
+        default=None,
+        description="Optional ISO race date (YYYY-MM-DD) for this submission.",
+    )
+    source_file: str = Field(
+        default="",
+        description="Source filename inside the regatta feedback/ folder (e.g., 'day2-feedback-velvethammer.md').",
+    )
+    author: str = Field(default="", description="Optional contributor/author name if noted.")
+    crew_summary: str = Field(
+        default="",
+        description="Crew roster and roles if mentioned in the competitor's notes.",
+    )
+    conditions_observed: str = Field(
+        default="",
+        description="Wind direction/shifts/puffs, current/tide behavior, and course conditions observed on the water.",
+    )
+    race_highlights: list[str] = Field(
+        default_factory=list,
+        description="Key race-by-race starts, tactical calls, upwind/downwind lanes, mark roundings, trim, and traffic moments.",
+    )
+    key_takeaways: list[str] = Field(
+        default_factory=list,
+        description="Main lessons learned and crew takeaways from this submission.",
+    )
+
+
+class CompetitorFeedbackSection(BaseModel):
+    """Synthesized competitor feedback section for post-race (Day N) and pre-race (Days 1..N-1) briefings."""
+
+    scope: Literal["race_day", "previous_days"] = Field(
+        default="race_day",
+        description="'race_day' for end_of_day debriefs; 'previous_days' for cumulative prior-day lessons on pre_day Day 2+.",
+    )
+    days_covered: list[int] = Field(
+        default_factory=list,
+        description="Sorted 1-based race day numbers covered by the loaded feedback files (populated deterministically).",
+    )
+    target_date: str | None = Field(
+        default=None,
+        description="ISO date (YYYY-MM-DD) of the briefing target day.",
+    )
+    submissions_count: int = Field(
+        default=0,
+        description="Total competitor feedback files incorporated (populated deterministically).",
+    )
+    source_files: list[str] = Field(
+        default_factory=list,
+        description="List of feedback filenames loaded from regattas/<slug>/feedback/ (populated deterministically).",
+    )
+    summary: str = Field(
+        default="",
+        description="Concise synthesis tying competitor on-water observations to official standings and tactical priorities.",
+    )
+    observed_conditions: list[str] = Field(
+        default_factory=list,
+        description="Consolidated on-water wind, shift, puff, current, and local course observations.",
+    )
+    tactical_and_execution_themes: list[str] = Field(
+        default_factory=list,
+        description="Synthesized themes across starts, line bias, upwind/downwind lanes, trim, boat speed, and traffic.",
+    )
+    coaching_recommendations: list[str] = Field(
+        default_factory=list,
+        description="Actionable coaching adjustments and priorities to carry into the next/upcoming race day.",
+    )
+    competitor_notes: list[CompetitorFeedbackNote] = Field(
+        default_factory=list,
+        description="Attributed per-boat / per-day debrief entries.",
+    )
+
+
+class CompetitorFeedbackDraft(BaseModel):
+    """Slim Stage 2 LLM schema for competitor feedback (deterministic counts/files/scope attached in Python)."""
+
+    summary: str = Field(
+        default="",
+        description="Concise synthesis tying competitor on-water observations to official standings and tactical priorities.",
+    )
+    observed_conditions: list[str] = Field(
+        default_factory=list,
+        description="Consolidated on-water wind, shift, puff, current, and local course observations.",
+    )
+    tactical_and_execution_themes: list[str] = Field(
+        default_factory=list,
+        description="Synthesized themes across starts, line bias, upwind/downwind lanes, trim, boat speed, and traffic.",
+    )
+    coaching_recommendations: list[str] = Field(
+        default_factory=list,
+        description="Actionable coaching adjustments and priorities to carry into the next/upcoming race day.",
+    )
+    competitor_notes: list[CompetitorFeedbackNote] = Field(
+        default_factory=list,
+        description="Attributed per-boat / per-day debrief entries.",
+    )
+
+
+class BoatSetupCommentaryDraft(BaseModel):
+    """Slim Stage 2 LLM schema for boat setup & tuning commentary (deterministic guide data attached in Python)."""
+
+    setup_headline: str = Field(
+        default="",
+        description=(
+            "2-3 sentence dock-out setup call synthesizing the matched tuning guide wind band, "
+            "wind-driven sail/batten choice, wind trend/gust pattern, and boat-specific notes."
+        ),
+    )
+    dock_out_rig_plan: list[str] = Field(
+        default_factory=list,
+        description="3-5 concrete dock-side rig, shroud tension/turns, batten, halyard, and base setup items.",
+    )
+    on_water_transition_plan: list[str] = Field(
+        default_factory=list,
+        description=(
+            "3-5 concrete on-water adjustments for the forecast wind patterns (building/dying breeze, "
+            "puffs/lulls, directional shifts, sail-crossover checks, and sea-state/current chop)."
+        ),
+    )
+    sail_and_crew_setup: list[str] = Field(
+        default_factory=list,
+        description="3-5 concrete mainsail, jib, spinnaker/downwind, sail-selection, and crew weight highlights.",
+    )
+
+
+class BoatSetupBriefing(BaseModel):
+    """Structured pre-race boat setup & tuning recommendations linked from a boat's configuration and tuning guide."""
+
+    boat_name: str = Field(description="Configured boat name linked from regattas.csv.")
+    boat_class: str = Field(default="", description="Configured boat class (e.g., 'J/105').")
+    sail_number: str = Field(default="", description="Optional boat sail number.")
+    tuning_guide_title: str = Field(default="", description="Title of the linked tuning guide.")
+    sailmaker: str = Field(default="", description="Sailmaker / tuning guide publisher.")
+    hull_variant_selected: str = Field(default="", description="Static hull variant applied, if any.")
+    sail_selection_summary: str = Field(
+        default="",
+        description="Dynamic wind-driven sail/suite/batten selection summary for the forecast wind strength.",
+    )
+    rig_gauge_type: str = Field(default="", description="Rig tension gauge specified by the tuning guide or boat config.")
+    source_pdf: str = Field(default="", description="Source tuning guide PDF filename.")
+    custom_notes: str = Field(default="", description="Boat-specific tuning/calibration notes from boat config.")
+    forecast_matched: bool = Field(
+        default=False,
+        description="True when matched against a live weather forecast; False when showing base rig & quick-tune reference.",
+    )
+    forecast_wind_summary: str = Field(
+        default="",
+        description="Concise summary of the forecast wind range and trend used for matching.",
+    )
+    wind_analysis: ForecastWindAnalysis | None = Field(
+        default=None,
+        description="Deterministic race-window wind analysis and detected wind patterns.",
+    )
+    setup_headline: str = Field(
+        default="",
+        description="Gemini-synthesized 2-3 sentence dock-out setup call.",
+    )
+    dock_out_rig_plan: list[str] = Field(
+        default_factory=list,
+        description="Gemini-synthesized dock-side rig & setup checklist.",
+    )
+    on_water_transition_plan: list[str] = Field(
+        default_factory=list,
+        description="Gemini-synthesized on-water trim/rig adaptation plan for forecast patterns.",
+    )
+    sail_and_crew_setup: list[str] = Field(
+        default_factory=list,
+        description="Gemini-synthesized sail selection, trim, and crew placement highlights.",
+    )
+    recommended_sails: list[SailSelectionRule] = Field(
+        default_factory=list,
+        description="Deterministically matched wind-strength sail / suite / batten selection rules.",
+    )
+    base_rig_setup: BaseRigSetup | None = Field(
+        default=None,
+        description="Static/base rig measurements and dockside reference settings from the tuning guide.",
+    )
+    primary_band: WindConditionSetup | None = Field(
+        default=None,
+        description="Primary tuning guide wind band matching forecast warning-signal / dominant wind.",
+    )
+    transition_bands: list[WindConditionSetup] = Field(
+        default_factory=list,
+        description="Additional wind bands crossed during the race window (or alternate hull/sail-crossover bands).",
+    )
+    matched_patterns: list[MatchedPatternGuidance] = Field(
+        default_factory=list,
+        description="Tuning guide pattern rules deterministically matched against detected forecast wind patterns.",
+    )
+    reference_bands: list[WindConditionSetup] = Field(
+        default_factory=list,
+        description="Full Quick-Tune reference bands (populated when forecast_matched is False).",
+    )
+    availability_note: str = Field(
+        default="",
+        description="Explicit note when forecast wind is unavailable or multiple hull/sail variants are displayed.",
+    )
+
+
+class RegattaBriefing(BaseModel):
+    """Top-level structured output generated by the Gemini Morning Briefing Agent."""
+
+    regatta_id: str = Field(description="Regatta identifier from regattas.csv.")
+    regatta_name: str = Field(description="Regatta name.")
+    provider: str = Field(default="yachtscoring", description="Regatta management platform provider.")
+    event_url: str = Field(description="URL to the regatta event page.")
+    phase: BriefingPhase = Field(description="Briefing phase: pre_regatta, pre_day, or end_of_day.")
+    generated_at: str = Field(
+        description="ISO-8601 generation timestamp with explicit local timezone offset."
+    )
+    target_date: str | None = Field(
+        default=None,
+        description="ISO date (YYYY-MM-DD) of the specific race day this briefing targets, if applicable.",
+    )
+    day_number: int | None = Field(
+        default=None,
+        description="1-based racing day number for pre_day or end_of_day briefings.",
+    )
+    total_race_days: int | None = Field(
+        default=None,
+        description="Total scheduled race days in the regatta or series.",
+    )
+    boat_class_focus: str | None = Field(
+        default=None,
+        description="Optional class focus configured for this briefing.",
+    )
+    boat_name_focus: str | None = Field(
+        default=None,
+        description="Optional boat name highlighted in this briefing.",
+    )
+    headline: str = Field(description="Short, punchy title for this briefing.")
+    executive_summary: str = Field(
+        description="2-4 sentence executive overview tailored to the briefing phase."
+    )
+    regatta_summary: RegattaSummary = Field(description="Core regatta dates, schedule, and venue coordinates.")
+    fleet_summary: FleetSummary | None = Field(
+        default=None,
+        description="Summary of the entered fleet/boats for the designated class (pre_regatta briefings only).",
+    )
+    previous_day_summary: str = Field(
+        default="",
+        description="Dedicated recap of the previous completed race day(s) for Day 2+ pre_day briefings only (keep out of executive_summary).",
+    )
+    course_info: CourseInfo | None = Field(
+        default=None,
+        description="Marks list, course configurations, and course diagram references for race planning.",
+    )
+    weather_briefing: WeatherBriefing | None = Field(
+        default=None,
+        description="Pre-race or next-day lookahead 15-minute sailing weather forecast, tactical notes, and active alerts.",
+    )
+    tidal_current_briefing: TidalCurrentBriefing | None = Field(
+        default=None,
+        description="NOAA CO-OPS tides, current turns/hourly curve, live PORTS nowcast, and 4-section tactical brief.",
+    )
+    boat_setup_briefing: BoatSetupBriefing | None = Field(
+        default=None,
+        description="Pre-race boat setup & tuning recommendations matched from the linked boat's tuning guide and wind forecast.",
+    )
+    next_day_logistics: LogisticsChecklist = Field(
+        description="Structured racer logistics for the upcoming race day (or regatta preparation)."
+    )
+    action_items: list[str] = Field(
+        default_factory=list,
+        description="Ordered, actionable checklist items for skipper and crew before leaving the dock or after racing.",
+    )
+    results_recap: list[DivisionStandingSummary] = Field(
+        default_factory=list,
+        description="Division standings summary (populated for end_of_day and Day 2+ pre_day briefings when results exist).",
+    )
+    competitor_feedback: CompetitorFeedbackSection | None = Field(
+        default=None,
+        description=(
+            "Synthesized competitor on-water feedback (current race day on end_of_day; "
+            "all previous completed race days on Day 2+ pre_day briefings)."
+        ),
+    )
+    post_race_deadlines: list[str] = Field(
+        default_factory=list,
+        description="Time-sensitive post-race deadlines (protests, penalty forms, scoring inquiries, hearings).",
+    )
+    next_day_preview: str = Field(
+        default="",
+        description="Preview of the next scheduled race day (or final wrap-up/awards summary if final day).",
+    )
+    data_warnings: list[str] = Field(
+        default_factory=list,
+        description="Explicit warnings about missing documents, unposted results, scanned PDFs, or coordinate fallbacks.",
+    )
+    sources_used: list[str] = Field(
+        default_factory=list,
+        description="List of documents, web pages, and tools used to produce this briefing.",
+    )
+
+
+class CourseInfoDraft(BaseModel):
+    """Slim LLM-authored course info schema (diagram_images are attached deterministically in Python)."""
+
+    course_area: str = ""
+    course_selection_procedure: str = ""
+    marks_list: list[CourseMark] = Field(default_factory=list)
+    course_descriptions: list[str] = Field(default_factory=list)
+
+
+class WeatherCommentaryDraft(BaseModel):
+    """Slim LLM-authored weather commentary (15-min telemetry & alerts are attached deterministically in Python)."""
+
+    headline_summary: str = Field(
+        default="",
+        description="2-3 sentence sailing weather overview synthesizing wind range/trend, shifts, temp, visibility, and gear calls.",
+    )
+    tactical_notes: list[str] = Field(
+        default_factory=list,
+        description="3-5 concise sailing/tactical weather takeaways (sail selection, shifts, gusts, visibility, crew gear).",
+    )
+
+
+class RegattaBriefingSynthesis(BaseModel):
+    """Slim Stage 2 Structured Outputs schema for Gemini.
+
+    Excludes large deterministically-attached telemetry arrays (15-min weather timelines, alerts,
+    NOAA station/tide/current arrays, and course diagram refs) so Gemini's constrained-decoding
+    grammar stays compact and fast. Converted into `RegattaBriefing` in Python after Stage 2.
+    """
+
+    regatta_id: str
+    regatta_name: str
+    provider: str = "yachtscoring"
+    event_url: str
+    phase: BriefingPhase
+    generated_at: str
+    target_date: str | None = None
+    day_number: int | None = None
+    total_race_days: int | None = None
+    boat_class_focus: str | None = None
+    boat_name_focus: str | None = None
+    headline: str
+    executive_summary: str
+    regatta_summary: RegattaSummary
+    fleet_summary: FleetSummary | None = None
+    previous_day_summary: str = ""
+    course_info: CourseInfoDraft | None = None
+    weather_commentary: WeatherCommentaryDraft | None = None
+    tidal_tactical_analysis: TacticalTideCurrentAnalysis | None = None
+    boat_setup_commentary: BoatSetupCommentaryDraft | None = None
+    next_day_logistics: LogisticsChecklist
+    action_items: list[str] = Field(default_factory=list)
+    results_recap: list[DivisionStandingSummary] = Field(default_factory=list)
+    competitor_feedback: CompetitorFeedbackDraft | None = None
+    post_race_deadlines: list[str] = Field(default_factory=list)
+    next_day_preview: str = ""
+    data_warnings: list[str] = Field(default_factory=list)
+    sources_used: list[str] = Field(default_factory=list)
+
+    def to_regatta_briefing(self) -> RegattaBriefing:
+        """Convert this slim LLM synthesis draft into the full RegattaBriefing model."""
+        course_info = (
+            CourseInfo(
+                course_area=self.course_info.course_area,
+                course_selection_procedure=self.course_info.course_selection_procedure,
+                marks_list=list(self.course_info.marks_list),
+                course_descriptions=list(self.course_info.course_descriptions),
+            )
+            if self.course_info is not None
+            else None
+        )
+        competitor_feedback = (
+            CompetitorFeedbackSection(
+                summary=self.competitor_feedback.summary,
+                observed_conditions=list(self.competitor_feedback.observed_conditions),
+                tactical_and_execution_themes=list(self.competitor_feedback.tactical_and_execution_themes),
+                coaching_recommendations=list(self.competitor_feedback.coaching_recommendations),
+                competitor_notes=list(self.competitor_feedback.competitor_notes),
+            )
+            if self.competitor_feedback is not None
+            else None
+        )
+        return RegattaBriefing(
+            regatta_id=self.regatta_id,
+            regatta_name=self.regatta_name,
+            provider=self.provider,
+            event_url=self.event_url,
+            phase=self.phase,
+            generated_at=self.generated_at,
+            target_date=self.target_date,
+            day_number=self.day_number,
+            total_race_days=self.total_race_days,
+            boat_class_focus=self.boat_class_focus,
+            boat_name_focus=self.boat_name_focus,
+            headline=self.headline,
+            executive_summary=self.executive_summary,
+            regatta_summary=self.regatta_summary,
+            fleet_summary=self.fleet_summary,
+            previous_day_summary=self.previous_day_summary,
+            course_info=course_info,
+            weather_briefing=None,
+            tidal_current_briefing=None,
+            boat_setup_briefing=None,
+            next_day_logistics=self.next_day_logistics,
+            action_items=list(self.action_items),
+            results_recap=list(self.results_recap),
+            competitor_feedback=competitor_feedback,
+            post_race_deadlines=list(self.post_race_deadlines),
+            next_day_preview=self.next_day_preview,
+            data_warnings=list(self.data_warnings),
+            sources_used=list(self.sources_used),
+        )
+
+
+class RegattaScheduleExtraction(BaseModel):
+    """Lightweight structured schedule extracted from NOR/SIs to plan multi-day briefings."""
+
+    regatta_name: str
+    start_date: str | None = None
+    end_date: str | None = None
+    timezone: str = "America/New_York"
+    race_days: list[RaceDaySchedule] = Field(default_factory=list)
+
+
+class EventPageMetadata(BaseModel):
+    """Structured metadata scraped from the regatta website overview page."""
+
+    provider: str
+    regatta_id: str
+    event_url: str
+    page_title: str = ""
+    raw_header_text: str = ""
+    notices: list[str] = Field(default_factory=list)
+    scraped_at: str = ""
+    warnings: list[str] = Field(default_factory=list)
+
+
+class DivisionResultTable(BaseModel):
+    """Parsed results table for a single division from race_extract.py Markdown output."""
+
+    division: str
+    source_file: str = ""
+    headers: list[str] = Field(default_factory=list)
+    rows: list[dict[str, str]] = Field(default_factory=list)
+    boats_count: int = 0
+    races_completed: int = 0
+
+
+class ResultsExtractionResult(BaseModel):
+    """Aggregated race results for a regatta."""
+
+    regatta_id: str
+    provider: str
+    results_url: str = ""
+    extracted_at: str = ""
+    divisions: list[DivisionResultTable] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+
+
+class BoatEntry(BaseModel):
+    """A single boat entered on the regatta scratch sheet (entry list, no race scores)."""
+
+    sail_number: str = ""
+    boat_name: str = ""
+    owner_skipper: str = ""
+    yacht_club: str = ""
+    home_port: str = ""
+    boat_type: str = ""
+    length: str = ""
+    rating: str = ""
+
+
+class StartingSequenceEntry(BaseModel):
+    """A single row from the regatta's initial starting sequence table."""
+
+    start_number: str = ""
+    division: str = ""
+    rating_system: str = ""
+
+
+class FleetDivisionEntries(BaseModel):
+    """All boats entered in a single division on the scratch sheet."""
+
+    division: str
+    boats_count: int = 0
+    entries: list[BoatEntry] = Field(default_factory=list)
+
+
+class FleetEntriesResult(BaseModel):
+    """Aggregated scratch sheet / entered fleet data for a regatta (no race results)."""
+
+    regatta_id: str
+    provider: str
+    scratch_sheet_url: str = ""
+    extracted_at: str = ""
+    starting_sequence: list[StartingSequenceEntry] = Field(default_factory=list)
+    divisions: list[FleetDivisionEntries] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)

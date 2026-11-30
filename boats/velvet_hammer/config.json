@@ -1,0 +1,29 @@
+{
+  "boat_name": "Velvet Hammer",
+  "boat_class": "J/105",
+  "sail_number": "USA 303",
+  "hull_construction": "",
+  "tuning_guide": {
+    "pdf_path": "working/DOYLEJ105TuningGuide.pdf",
+    "sailmaker": "Doyle Sailmakers",
+    "hull_variant": "New Scrim Boats",
+    "sail_selection_mode": "auto_by_wind",
+    "rig_gauge": "Loos Gauge",
+    "custom_notes": "Carries full sail inventory (both light/AP and heavy air sails/battens); select sails dynamically based on forecast wind strength."
+  },
+  "sail_inventory": [
+    "All-Purpose (AP) Sails",
+    "Heavy Air Sails",
+    "Class Radial Mainsail (Light & Heavy Top Batten)",
+    "Roller Furling Class Jib",
+    "Class Asymmetric Spinnaker"
+  ],
+  "hosting": {
+    "provider": "cloudflare_pages",
+    "project_name": "velvet-hammer-briefings",
+    "branch": "dev",
+    "production_url": "https://velvet-hammer-briefings.pages.dev"
+  },
+  "polars_path": null,
+  "notes": "Configured for J/105 racing using the Doyle Sailmakers J/105 Tuning Guide."
+}
