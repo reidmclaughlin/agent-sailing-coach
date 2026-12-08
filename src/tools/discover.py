@@ -62,6 +62,7 @@ def discover_event_documents(regatta_id: str) -> list[EventDocument]:
     from playwright.sync_api import sync_playwright
 
     menu_url = f"{YACHTSCORING_BASE_URL}/emenu.cfm?eID={regatta_id}"
+    spa_menu_url = f"{YACHTSCORING_BASE_URL}/emenu/{regatta_id}"
     docs_url = f"{YACHTSCORING_BASE_URL}/event_documents/{regatta_id}"
     extra_pages: list[str] = []
 
@@ -75,6 +76,18 @@ def discover_event_documents(regatta_id: str) -> list[EventDocument]:
         except Exception:
             pass
         menu_html = page.content()
+
+        # Also check YachtScoring's newer /emenu/<id> SPA route if legacy emenu.cfm yielded no PDFs
+        if not parse_event_documents_from_html(menu_html, regatta_id):
+            try:
+                page.goto(spa_menu_url, wait_until="domcontentloaded", timeout=25000)
+                try:
+                    page.wait_for_selector("a[href*='.pdf'], a[href*='event_documents']", timeout=10000)
+                except Exception:
+                    pass
+                extra_pages.append(page.content())
+            except Exception:
+                pass
 
         # Also visit Documents & Forms page where SI Attachments, Course Charts, and Class Rules live
         try:

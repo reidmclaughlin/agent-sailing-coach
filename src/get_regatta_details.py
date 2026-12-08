@@ -39,13 +39,16 @@ def process_regatta(regatta: RegattaInput, output_root: Path) -> RegattaExtracti
 
     print(f"Processing regatta: {regatta.name} (eID={regatta.regatta_id}) -> {regatta_dir}")
 
+    has_existing_cached_docs = bool(list(md_dir.glob("*.md")))
+
     try:
         docs = discover_event_documents(regatta.regatta_id)
     except Exception as exc:
         err_msg = f"Failed to discover documents for eID {regatta.regatta_id}: {exc}"
         print(f"  [ERROR] {err_msg}")
         result.errors.append(err_msg)
-        write_regatta_manifest(result, regatta_dir)
+        if not (has_existing_cached_docs and (regatta_dir / "index.md").exists()):
+            write_regatta_manifest(result, regatta_dir)
         return result
 
     if not docs:
@@ -68,8 +71,11 @@ def process_regatta(regatta: RegattaInput, output_root: Path) -> RegattaExtracti
             print(f"  [ERROR] {err_msg}")
             result.errors.append(err_msg)
 
-    manifest_path = write_regatta_manifest(result, regatta_dir)
-    print(f"  Wrote manifest: {manifest_path}")
+    if result.documents or not (has_existing_cached_docs and (regatta_dir / "index.md").exists()):
+        manifest_path = write_regatta_manifest(result, regatta_dir)
+        print(f"  Wrote manifest: {manifest_path}")
+    else:
+        print(f"  Preserved existing manifest and cached documents in {md_dir}")
     return result
 
 

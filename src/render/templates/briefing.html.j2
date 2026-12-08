@@ -223,6 +223,38 @@
       margin: 0.5rem 0;
       font-size: 0.92rem;
     }
+    .process-goals-box {
+      background: #f0f9ff;
+      border: 1px solid #bae6fd;
+      border-left: 4px solid var(--ocean);
+      border-radius: 8px;
+      padding: 0.8rem 1rem;
+      margin: 0.65rem 0 0.85rem;
+    }
+    .process-goals-box h3 {
+      margin: 0 0 0.35rem;
+      color: var(--navy-900);
+    }
+    .process-goals-box ol {
+      margin: 0.25rem 0 0;
+      padding-left: 1.25rem;
+    }
+    .process-goals-box li {
+      margin-bottom: 0.3rem;
+      font-weight: 500;
+    }
+    .goal-status-pill {
+      display: inline-block;
+      padding: 0.15rem 0.55rem;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+    .goal-achieved { background: #dcfce7; color: #166534; }
+    .goal-partial { background: #fef3c7; color: #92400e; }
+    .goal-missed { background: #fee2e2; color: #991b1b; }
+    .goal-unobserved { background: #f1f5f9; color: #475569; }
     .badge {
       display: inline-block;
       padding: 0.15rem 0.5rem;
@@ -417,6 +449,11 @@
           <a href="{{ master_hub_href | default('../../index.html') }}">Master Regatta Hub</a>
         </div>
         <div>
+          {% if briefing.phase == "pre_day" and race_plan_page_href %}
+          <a href="{{ race_plan_page_href }}?from={{ stem }}.html"><strong>Written Race Plan</strong></a> &middot;
+          {% elif briefing.phase == "end_of_day" and pre_day_plan_href %}
+          <a href="{{ pre_day_plan_href }}"><strong>Morning Race Plan</strong></a> &middot;
+          {% endif %}
           {% if briefing.phase == "pre_day" and course_page_href %}
           <a href="{{ course_page_href }}?from={{ boat_subpath_prefix | default('') }}{{ stem }}.html"><strong>Course, Marks &amp; Diagrams (Page 2)</strong></a> &middot;
           {% endif %}
@@ -478,10 +515,15 @@
     </section>
     {% endmacro %}
 
-    {% if (briefing.phase == "pre_day" and course_page_href) or forecast_timeline_page_href or tides_currents_page_href or quick_tune_page_href or tuning_patterns_page_href %}
+    {% if (briefing.phase == "pre_day" and (course_page_href or race_plan_page_href)) or (briefing.phase == "end_of_day" and pre_day_plan_href) or forecast_timeline_page_href or tides_currents_page_href or quick_tune_page_href or tuning_patterns_page_href %}
     <nav class="page-tabs" aria-label="Briefing Detail &amp; Reference Pages">
       <div class="page-tabs-group">
         <span class="page-tab active" aria-current="page">Page 1: {% if briefing.phase == "pre_regatta" %}Pre-Regatta Briefing{% elif briefing.phase == "end_of_day" %}End-of-Day Recap{% else %}Race Day Briefing{% endif %}</span>
+        {% if briefing.phase == "pre_day" and race_plan_page_href %}
+        <a class="page-tab" href="{{ race_plan_page_href }}?from={{ stem }}.html">Written Race Plan &rarr;</a>
+        {% elif briefing.phase == "end_of_day" and pre_day_plan_href %}
+        <a class="page-tab" href="{{ pre_day_plan_href }}">Morning Written Race Plan &rarr;</a>
+        {% endif %}
         {% if forecast_timeline_page_href %}
         <a class="page-tab" href="{{ forecast_timeline_page_href }}?from={{ stem }}.html">{% if briefing.weather_briefing and briefing.weather_briefing.timeline_resolution == "1h" %}1-Hour Forecast Timeline{% else %}15-Min Forecast Timeline{% endif %} &rarr;</a>
         {% endif %}
@@ -1308,7 +1350,8 @@
     {% macro render_strategic_considerations(briefing) %}
     {% if briefing.phase == "pre_day" and briefing.strategic_considerations %}
     {% set sc = briefing.strategic_considerations %}
-    {% if sc.coach_overview or sc.weather_strategy or sc.boats_to_watch %}
+    {% set has_written_plan = sc.process_goals or sc.start_strategy or sc.beat_plan or sc.run_plan %}
+    {% if sc.coach_overview or has_written_plan or sc.weather_strategy or sc.boats_to_watch %}
     <section class="card" id="strategic-considerations">
       <h2>
         Strategic Considerations
@@ -1317,35 +1360,213 @@
       {% if sc.coach_overview %}
       <p>{{ sc.coach_overview }}</p>
       {% endif %}
-      {% if sc.weather_strategy %}
-      <div class="logistics-box" style="margin-bottom: {% if sc.boats_to_watch %}0.95rem{% else %}0{% endif %};">
-        <h3>Weather &amp; Tactical Strategy</h3>
-        <ul>
-          {% for item in sc.weather_strategy %}
+      {% if has_written_plan %}
+        {% if sc.process_goals %}
+        <div class="process-goals-box">
+          <h3>Process Goals (How Today Will Be Measured)</h3>
+          <ol>
+            {% for goal in sc.process_goals %}
+            <li>{{ goal }}</li>
+            {% endfor %}
+          </ol>
+        </div>
+        {% endif %}
+        {% if race_plan_page_href %}
+        <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.65rem; background: #f8fbff; border: 1px solid var(--border); border-radius: 8px; padding: 0.75rem 0.95rem; margin: 0.65rem 0 0;">
+          <div>
+            <strong>Coach&apos;s Written Race Plan &amp; Competitor Watchlist</strong>
+            <div style="font-size: 0.85rem; color: var(--muted); margin-top: 0.2rem;">
+              {% if sc.start_strategy %}{{ sc.start_strategy | length }} Start{% endif %}
+              {% if sc.beat_plan %}{% if sc.start_strategy %} &middot; {% endif %}{{ sc.beat_plan | length }} Beat (Upwind){% endif %}
+              {% if sc.run_plan %}{% if sc.start_strategy or sc.beat_plan %} &middot; {% endif %}{{ sc.run_plan | length }} Run (Downwind){% endif %}
+              {% if sc.boats_to_watch %}{% if sc.start_strategy or sc.beat_plan or sc.run_plan %} &middot; {% endif %}{{ sc.boats_to_watch | length }} Boat{% if sc.boats_to_watch | length != 1 %}s{% endif %} to Watch{% endif %}
+            </div>
+          </div>
+          <a class="page-tab" href="{{ race_plan_page_href }}?from={{ stem }}.html">Open Written Race Plan &rarr;</a>
+        </div>
+        {% else %}
+          {% if sc.start_strategy or sc.beat_plan or sc.run_plan %}
+          <h3 style="margin-bottom: 0.5rem;">Written Race Plan</h3>
+          <div class="logistics-grid" style="margin-bottom: {% if sc.boats_to_watch %}0.95rem{% else %}0{% endif %};">
+            {% if sc.start_strategy %}
+            <div class="logistics-box">
+              <h3>Start Strategy</h3>
+              <ul>
+                {% for item in sc.start_strategy %}
+                <li>{{ item }}</li>
+                {% endfor %}
+              </ul>
+            </div>
+            {% endif %}
+            {% if sc.beat_plan %}
+            <div class="logistics-box">
+              <h3>Beat Plan (Upwind)</h3>
+              <ul>
+                {% for item in sc.beat_plan %}
+                <li>{{ item }}</li>
+                {% endfor %}
+              </ul>
+            </div>
+            {% endif %}
+            {% if sc.run_plan %}
+            <div class="logistics-box">
+              <h3>Run Plan (Downwind)</h3>
+              <ul>
+                {% for item in sc.run_plan %}
+                <li>{{ item }}</li>
+                {% endfor %}
+              </ul>
+            </div>
+            {% endif %}
+          </div>
+          {% endif %}
+          {% if sc.boats_to_watch %}
+          <h3 style="margin-bottom: 0.5rem;">Boats to Watch on the Water</h3>
+          <div class="logistics-grid">
+            {% for btw in sc.boats_to_watch %}
+            <div class="logistics-box" style="border-left: 4px solid var(--ocean); background: #fafcff;">
+              <h3 style="margin-bottom: 0.3rem;">
+                {{ btw.boat_name }}
+                {% if btw.watch_category %}
+                <span class="badge" style="background: #e0f2fe; color: #0369a1; margin-left: 0.25rem;">{{ btw.watch_category }}</span>
+                {% endif %}
+              </h3>
+              {% if btw.standing_or_context %}
+              <p style="margin: 0 0 0.4rem; font-size: 0.86rem; color: var(--muted);"><strong>Context:</strong> {{ btw.standing_or_context }}</p>
+              {% endif %}
+              {% if btw.tactical_guidance %}
+              <p style="margin: 0; font-size: 0.92rem;">{{ btw.tactical_guidance }}</p>
+              {% endif %}
+            </div>
+            {% endfor %}
+          </div>
+          {% endif %}
+        {% endif %}
+      {% else %}
+        {% if sc.weather_strategy %}
+        <div class="logistics-box" style="margin-bottom: {% if sc.boats_to_watch %}0.95rem{% else %}0{% endif %};">
+          <h3>Weather &amp; Tactical Strategy</h3>
+          <ul>
+            {% for item in sc.weather_strategy %}
+            <li>{{ item }}</li>
+            {% endfor %}
+          </ul>
+        </div>
+        {% endif %}
+        {% if sc.boats_to_watch %}
+        <h3 style="margin-bottom: 0.5rem;">Boats to Watch on the Water</h3>
+        <div class="logistics-grid">
+          {% for btw in sc.boats_to_watch %}
+          <div class="logistics-box" style="border-left: 4px solid var(--ocean); background: #fafcff;">
+            <h3 style="margin-bottom: 0.3rem;">
+              {{ btw.boat_name }}
+              {% if btw.watch_category %}
+              <span class="badge" style="background: #e0f2fe; color: #0369a1; margin-left: 0.25rem;">{{ btw.watch_category }}</span>
+              {% endif %}
+            </h3>
+            {% if btw.standing_or_context %}
+            <p style="margin: 0 0 0.4rem; font-size: 0.86rem; color: var(--muted);"><strong>Context:</strong> {{ btw.standing_or_context }}</p>
+            {% endif %}
+            {% if btw.tactical_guidance %}
+            <p style="margin: 0; font-size: 0.92rem;">{{ btw.tactical_guidance }}</p>
+            {% endif %}
+          </div>
+          {% endfor %}
+        </div>
+        {% endif %}
+      {% endif %}
+    </section>
+    {% endif %}
+    {% endif %}
+    {% endmacro %}
+
+    {% macro render_plan_execution_review(briefing) %}
+    {% if briefing.phase == "end_of_day" and briefing.plan_execution_review %}
+    {% set rev = briefing.plan_execution_review %}
+    {% if rev.overall_execution_summary or rev.start_execution or rev.beat_execution or rev.run_execution or rev.process_goal_checks or rev.carry_forward_focus %}
+    <section class="card" id="plan-execution-review">
+      <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.65rem; border-bottom: 1px solid var(--border); padding-bottom: 0.45rem; margin-bottom: 0.75rem;">
+        <h2 style="margin: 0; border-bottom: none; padding-bottom: 0;">
+          Plan Execution Review
+          <span class="badge" style="background: #e0f2fe; color: #0369a1;">Measured Against Morning Plan</span>
+        </h2>
+        {% if pre_day_plan_href %}
+        <a class="page-tab" style="padding: 0.3rem 0.75rem; font-size: 0.84rem;" href="{{ pre_day_plan_href }}">View Morning Written Race Plan &rarr;</a>
+        {% elif rev.source_pre_day_file %}
+        <span class="badge" style="background: #f1f5f9;">Source Plan: <code>{{ rev.source_pre_day_file }}</code></span>
+        {% endif %}
+      </div>
+
+      {% if rev.overall_execution_summary %}
+      <p style="margin-top: 0;">{{ rev.overall_execution_summary }}</p>
+      {% endif %}
+
+      {% if rev.process_goal_checks %}
+      <h3 style="margin-bottom: 0.45rem;">Process Goals Scorecard</h3>
+      <div class="table-scroll" style="margin: 0 0 1rem;">
+        <table>
+          <thead>
+            <tr>
+              <th style="width: 34%;">Morning Process Goal</th>
+              <th style="width: 18%;">Status</th>
+              <th>Coach Assessment</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for chk in rev.process_goal_checks %}
+            <tr>
+              <td><strong>{{ chk.goal }}</strong></td>
+              <td>
+                {% if chk.status == "achieved" %}
+                <span class="goal-status-pill goal-achieved">Achieved</span>
+                {% elif chk.status == "partial" %}
+                <span class="goal-status-pill goal-partial">Partial</span>
+                {% elif chk.status == "missed" %}
+                <span class="goal-status-pill goal-missed">Missed</span>
+                {% else %}
+                <span class="goal-status-pill goal-unobserved">Unobserved / Needs Debrief</span>
+                {% endif %}
+              </td>
+              <td>{{ chk.assessment }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% endif %}
+
+      {% if rev.start_execution or rev.beat_execution or rev.run_execution %}
+      <h3 style="margin-bottom: 0.45rem;">Execution vs. Plan</h3>
+      <div class="logistics-grid" style="margin-bottom: {% if rev.carry_forward_focus %}0.95rem{% else %}0{% endif %};">
+        {% if rev.start_execution %}
+        <div class="logistics-box">
+          <h3>Start Execution</h3>
+          <p style="margin: 0.2rem 0 0; font-size: 0.92rem;">{{ rev.start_execution }}</p>
+        </div>
+        {% endif %}
+        {% if rev.beat_execution %}
+        <div class="logistics-box">
+          <h3>Beat Execution</h3>
+          <p style="margin: 0.2rem 0 0; font-size: 0.92rem;">{{ rev.beat_execution }}</p>
+        </div>
+        {% endif %}
+        {% if rev.run_execution %}
+        <div class="logistics-box">
+          <h3>Run Execution</h3>
+          <p style="margin: 0.2rem 0 0; font-size: 0.92rem;">{{ rev.run_execution }}</p>
+        </div>
+        {% endif %}
+      </div>
+      {% endif %}
+
+      {% if rev.carry_forward_focus %}
+      <div class="process-goals-box" style="margin-bottom: 0;">
+        <h3>Carry-Forward Coaching Focus</h3>
+        <ul style="margin: 0.25rem 0 0;">
+          {% for item in rev.carry_forward_focus %}
           <li>{{ item }}</li>
           {% endfor %}
         </ul>
-      </div>
-      {% endif %}
-      {% if sc.boats_to_watch %}
-      <h3 style="margin-bottom: 0.5rem;">Boats to Watch on the Water</h3>
-      <div class="logistics-grid">
-        {% for btw in sc.boats_to_watch %}
-        <div class="logistics-box" style="border-left: 4px solid var(--ocean); background: #fafcff;">
-          <h3 style="margin-bottom: 0.3rem;">
-            {{ btw.boat_name }}
-            {% if btw.watch_category %}
-            <span class="badge" style="background: #e0f2fe; color: #0369a1; margin-left: 0.25rem;">{{ btw.watch_category }}</span>
-            {% endif %}
-          </h3>
-          {% if btw.standing_or_context %}
-          <p style="margin: 0 0 0.4rem; font-size: 0.86rem; color: var(--muted);"><strong>Context:</strong> {{ btw.standing_or_context }}</p>
-          {% endif %}
-          {% if btw.tactical_guidance %}
-          <p style="margin: 0; font-size: 0.92rem;">{{ btw.tactical_guidance }}</p>
-          {% endif %}
-        </div>
-        {% endfor %}
       </div>
       {% endif %}
     </section>
@@ -1419,13 +1640,15 @@
       {# Post-race section order (Race Day Summary rendered first below top page-tabs):
          1. Race Day Summary (rendered directly below top page-tabs)
          2. Standings & Race Results Recap
-         3. Competitor Feedback & On-Water Debrief
-         4. Competitor Debrief Notes
-         5. Next-Day Preview & Lookahead (+ optional Weather/Tide lookaheads)
-         6. Post-Race Deadlines & Filing Windows (+ active amendment alerts)
-         7. Racer Action Checklist
-         8. Multi-Day Racing Schedule #}
+         3. Plan Execution Review (measuring the day against Day N's morning written race plan)
+         4. Competitor Feedback & On-Water Debrief
+         5. Competitor Debrief Notes
+         6. Next-Day Preview & Lookahead (+ optional Weather/Tide lookaheads)
+         7. Post-Race Deadlines & Filing Windows (+ active amendment alerts)
+         8. Racer Action Checklist
+         9. Multi-Day Racing Schedule #}
       {{ render_standings_recap(briefing) }}
+      {{ render_plan_execution_review(briefing) }}
       {% if briefing.competitor_feedback %}
       {{ render_competitor_feedback(briefing.competitor_feedback, briefing.phase, include_notes=false) }}
       {{ render_competitor_debrief_notes_section(briefing.competitor_feedback) }}
@@ -1465,10 +1688,13 @@
       {{ render_schedule_card(briefing) }}
       {{ render_post_race_deadlines(briefing) }}
       {{ render_data_warnings(briefing) }}
-      {% if course_page_href or forecast_timeline_page_href or tides_currents_page_href or quick_tune_page_href or tuning_patterns_page_href %}
+      {% if course_page_href or race_plan_page_href or forecast_timeline_page_href or tides_currents_page_href or quick_tune_page_href or tuning_patterns_page_href %}
       <nav class="page-tabs" aria-label="Pre-Race Briefing Pages Bottom">
         <div class="page-tabs-group">
           <span class="page-tab active" aria-current="page">Page 1: Race Day Briefing</span>
+          {% if race_plan_page_href %}
+          <a class="page-tab" href="{{ race_plan_page_href }}?from={{ stem }}.html">Written Race Plan &rarr;</a>
+          {% endif %}
           {% if forecast_timeline_page_href %}
           <a class="page-tab" href="{{ forecast_timeline_page_href }}?from={{ stem }}.html">{% if briefing.weather_briefing and briefing.weather_briefing.timeline_resolution == "1h" %}1-Hour Forecast Timeline{% else %}15-Min Forecast Timeline{% endif %} &rarr;</a>
           {% endif %}

@@ -204,6 +204,9 @@
           {% if quick_tune_page_href %}
           <a href="{{ quick_tune_page_href }}" data-ref-link>Quick-Tune Reference</a> &middot;
           {% endif %}
+          {% if race_plan_page_href %}
+          <a href="{{ race_plan_page_href }}" data-ref-link>Written Race Plan</a> &middot;
+          {% endif %}
           <a href="{{ briefing.regatta_summary.official_notice_board_url or briefing.event_url }}" target="_blank" rel="noopener">Official Notice Board</a>
         </div>
       </div>
@@ -227,6 +230,9 @@
     <nav class="page-tabs" aria-label="Briefing Reference Pages">
       <div class="page-tabs-group">
         <a class="page-tab" href="{{ default_back_href }}" data-back-briefing>&larr; Race Day Briefing</a>
+        {% if race_plan_page_href %}
+        <a class="page-tab" href="{{ race_plan_page_href }}" data-ref-link>Written Race Plan</a>
+        {% endif %}
         {% if forecast_timeline_page_href %}
         <a class="page-tab" href="{{ forecast_timeline_page_href }}" data-ref-link>{% if briefing.weather_briefing and briefing.weather_briefing.timeline_resolution == "1h" %}1-Hour Forecast Timeline{% else %}15-Min Forecast Timeline{% endif %}</a>
         {% endif %}
@@ -286,6 +292,9 @@
     <nav class="page-tabs" aria-label="Briefing Reference Pages Bottom">
       <div class="page-tabs-group">
         <a class="page-tab" href="{{ default_back_href }}" data-back-briefing>&larr; Race Day Briefing</a>
+        {% if race_plan_page_href %}
+        <a class="page-tab" href="{{ race_plan_page_href }}" data-ref-link>Written Race Plan</a>
+        {% endif %}
         {% if forecast_timeline_page_href %}
         <a class="page-tab" href="{{ forecast_timeline_page_href }}" data-ref-link>{% if briefing.weather_briefing and briefing.weather_briefing.timeline_resolution == "1h" %}1-Hour Forecast Timeline{% else %}15-Min Forecast Timeline{% endif %}</a>
         {% endif %}

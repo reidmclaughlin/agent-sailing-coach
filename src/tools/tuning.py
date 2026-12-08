@@ -639,6 +639,7 @@ def match_tuning_guide_to_forecast(
     boat_config: BoatConfig,
     profile: TuningGuideProfile,
     weather_briefing: WeatherBriefing | None = None,
+    weather_unavailable_reason: str | None = None,
 ) -> BoatSetupBriefing:
     """Deterministically match a boat's TuningGuideProfile against forecast wind data and patterns."""
     tg_cfg = boat_config.tuning_guide
@@ -680,11 +681,18 @@ def match_tuning_guide_to_forecast(
 
     if not analysis.forecast_available:
         _, sail_summary = _select_active_sail_suites(profile, analysis, [], sail_mode)
-        notes_parts.insert(
-            0,
-            "Live race-window wind forecast is not available yet (e.g., race is beyond the 48-hour forecast window). "
-            "Showing Base Rig Setup, Sail Selection Ranges, and Quick-Tune Reference bands.",
-        )
+        reason_text = (weather_unavailable_reason or "").strip()
+        if reason_text:
+            base_note = (
+                f"Live race-window wind forecast is not available ({reason_text}) "
+                "Showing Base Rig Setup, Sail Selection Ranges, and Quick-Tune Reference bands."
+            )
+        else:
+            base_note = (
+                "Live race-window wind forecast is not available yet (e.g., race is beyond the 48-hour forecast window). "
+                "Showing Base Rig Setup, Sail Selection Ranges, and Quick-Tune Reference bands."
+            )
+        notes_parts.insert(0, base_note)
         return BoatSetupBriefing(
             boat_name=boat_config.boat_name,
             boat_class=boat_config.boat_class,

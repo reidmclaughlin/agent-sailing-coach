@@ -91,40 +91,16 @@ class RegattaSummary(BaseModel):
 
 
 class LogisticsChecklist(BaseModel):
-    """Actionable logistics details a racer needs to plan for the next day of racing."""
+    """Actionable logistics details for race-day planning."""
 
-    vhf_channels: list[str] = Field(
-        default_factory=list,
-        description="Race committee VHF channels, announcement times, and courtesy broadcast rules.",
-    )
-    check_in_and_signals: list[str] = Field(
-        default_factory=list,
-        description="Check-in procedures, shore signal flagpole location, AP/postponement procedures, start sequence.",
-    )
-    safety_and_equipment: list[str] = Field(
-        default_factory=list,
-        description="Mandatory PFD rules, minimum crew/weight, SER category, VHF carriage, sail/pole restrictions.",
-    )
-    course_and_marks: list[str] = Field(
-        default_factory=list,
-        description="Course types, mark descriptions, starting/finishing line details, restricted areas.",
-    )
-    docking_parking_and_social: list[str] = Field(
-        default_factory=list,
-        description="Docking restrictions, lunch between races, clubhouse/social events, parking/launch notes.",
-    )
-    penalties_and_protests: list[str] = Field(
-        default_factory=list,
-        description="Penalty system (e.g., scoring penalty percentages), protest filing deadline, and submission method.",
-    )
-    time_limits: list[str] = Field(
-        default_factory=list,
-        description="Race time limits, finishing window, TLE scoring, and latest warning signal cutoffs.",
-    )
-    amendment_alerts: list[str] = Field(
-        default_factory=list,
-        description="Important changes introduced in NOR or SI amendments that racers must not miss.",
-    )
+    vhf_channels: list[str] = Field(default_factory=list)
+    check_in_and_signals: list[str] = Field(default_factory=list)
+    safety_and_equipment: list[str] = Field(default_factory=list)
+    course_and_marks: list[str] = Field(default_factory=list)
+    docking_parking_and_social: list[str] = Field(default_factory=list)
+    penalties_and_protests: list[str] = Field(default_factory=list)
+    time_limits: list[str] = Field(default_factory=list)
+    amendment_alerts: list[str] = Field(default_factory=list)
 
 
 class RaceImpactNote(BaseModel):
@@ -158,11 +134,57 @@ class BoatToWatch(BaseModel):
 
 
 class StrategicConsiderations(BaseModel):
-    """Pre-race coach strategy (weather + boats to watch)."""
+    """Pre-race coach written race plan, process goals, and boats to watch."""
 
     coach_overview: str = ""
+    start_strategy: list[str] = Field(default_factory=list)
+    beat_plan: list[str] = Field(default_factory=list)
+    run_plan: list[str] = Field(default_factory=list)
+    process_goals: list[str] = Field(default_factory=list)
     weather_strategy: list[str] = Field(default_factory=list)
     boats_to_watch: list[BoatToWatch] = Field(default_factory=list)
+
+
+class StrategicConsiderationsDraft(BaseModel):
+    """Slim Stage 2 LLM schema for pre-race written race plan."""
+
+    coach_overview: str = Field(description="2-3 sentence overarching tactical game plan.")
+    start_strategy: list[str] = Field(description="2-4 concrete pre-start and starting calls.")
+    beat_plan: list[str] = Field(description="2-4 concrete upwind beat tactical calls.")
+    run_plan: list[str] = Field(description="2-4 concrete downwind run tactical calls.")
+    process_goals: list[str] = Field(description="3-5 controllable execution goals (no finish-place targets).")
+    boats_to_watch: list[BoatToWatch] = Field(description="2-5 prioritized competitor boats to watch.")
+
+
+class ProcessGoalCheck(BaseModel):
+    """Post-race evaluation of one morning process goal."""
+
+    goal: str
+    status: Literal["achieved", "partial", "missed", "unobserved"] = "unobserved"
+    assessment: str
+
+
+class PlanExecutionReview(BaseModel):
+    """Post-race review measuring execution against the morning written race plan."""
+
+    source_pre_day_file: str = ""
+    overall_execution_summary: str = ""
+    start_execution: str = ""
+    beat_execution: str = ""
+    run_execution: str = ""
+    process_goal_checks: list[ProcessGoalCheck] = Field(default_factory=list)
+    carry_forward_focus: list[str] = Field(default_factory=list)
+
+
+class PlanExecutionReviewDraft(BaseModel):
+    """Slim Stage 2 LLM schema for post-race plan execution review."""
+
+    overall_execution_summary: str = Field(description="2-3 sentence synthesis vs. morning plan.")
+    start_execution: str = Field(description="Evaluation of starts vs. morning start_strategy.")
+    beat_execution: str = Field(description="Evaluation of upwind beats vs. morning beat_plan.")
+    run_execution: str = Field(description="Evaluation of downwind runs vs. morning run_plan.")
+    process_goal_checks: list[ProcessGoalCheck] = Field(description="One check per morning process goal.")
+    carry_forward_focus: list[str] = Field(description="2-3 concrete process adjustments for next race day.")
 
 
 class FleetSummary(BaseModel):
@@ -441,36 +463,12 @@ class LiveCurrentObservation(BaseModel):
 
 
 class TacticalTideCurrentAnalysis(BaseModel):
-    """Gemini-synthesized four-section Tactical Tide & Current Brief."""
+    """Four-section Tactical Tide & Current Brief."""
 
-    race_window_timeline: str = Field(
-        default="",
-        description=(
-            "Section 1 — Race Window Timeline: chronological summary of tide turns, slack-water windows, "
-            "and peak flood/ebb velocities (in knots and deg T) during the racing window."
-        ),
-    )
-    starting_strategy_and_line_bias: str = Field(
-        default="",
-        description=(
-            "Section 2 — Starting Strategy & Line Bias: current set/drift cross-referenced against forecast "
-            "wind direction for pin vs. boat end bias, OCS/over-early risk, or sag-back risk."
-        ),
-    )
-    upwind_downwind_relief_strategy: str = Field(
-        default="",
-        description=(
-            "Section 3 — Upwind & Downwind Relief / Conveyor Strategy: shallow shoreline relief vs. main-channel "
-            "favorable conveyor belt on upwind and downwind legs, noting mid-race tide-turn timing shifts."
-        ),
-    )
-    observed_vs_predicted_anomaly: str = Field(
-        default="",
-        description=(
-            "Section 4 — Observed vs. Predicted Anomaly Check: comparison of live PORTS meter readings "
-            "(if available) and recent wind/runoff context against harmonic predictions (early, late, stronger/weaker)."
-        ),
-    )
+    race_window_timeline: str = ""
+    starting_strategy_and_line_bias: str = ""
+    upwind_downwind_relief_strategy: str = ""
+    observed_vs_predicted_anomaly: str = ""
 
 
 class TidalCurrentBriefing(BaseModel):
@@ -532,38 +530,17 @@ class TidalCurrentBriefing(BaseModel):
 
 
 class CompetitorFeedbackNote(BaseModel):
-    """Structured coaching summary of a single competitor's on-water debrief submission."""
+    """Structured coaching summary of one competitor debrief submission."""
 
-    boat_name: str = Field(description="Competitor or boat name (e.g., 'Velvet Hammer').")
-    day_number: int | None = Field(
-        default=None,
-        description="1-based racing day number this feedback covers (useful when combining multiple prior days).",
-    )
-    race_date: str | None = Field(
-        default=None,
-        description="Optional ISO race date (YYYY-MM-DD) for this submission.",
-    )
-    source_file: str = Field(
-        default="",
-        description="Source filename inside the regatta feedback/ folder (e.g., 'day2-feedback-velvethammer.md').",
-    )
-    author: str = Field(default="", description="Optional contributor/author name if noted.")
-    crew_summary: str = Field(
-        default="",
-        description="Crew roster and roles if mentioned in the competitor's notes.",
-    )
-    conditions_observed: str = Field(
-        default="",
-        description="Wind direction/shifts/puffs, current/tide behavior, and course conditions observed on the water.",
-    )
-    race_highlights: list[str] = Field(
-        default_factory=list,
-        description="Key race-by-race starts, tactical calls, upwind/downwind lanes, mark roundings, trim, and traffic moments.",
-    )
-    key_takeaways: list[str] = Field(
-        default_factory=list,
-        description="Main lessons learned and crew takeaways from this submission.",
-    )
+    boat_name: str
+    day_number: int | None = None
+    race_date: str | None = None
+    source_file: str = ""
+    author: str = ""
+    crew_summary: str = ""
+    conditions_observed: str = ""
+    race_highlights: list[str] = Field(default_factory=list)
+    key_takeaways: list[str] = Field(default_factory=list)
 
 
 class CompetitorFeedbackSection(BaseModel):
@@ -767,8 +744,15 @@ class RegattaBriefing(BaseModel):
     strategic_considerations: StrategicConsiderations | None = Field(
         default=None,
         description=(
-            "Coach-authored pre-race strategic considerations (weather tactical strategy and boats to watch "
-            "on the water; populated for pre_day briefings only)."
+            "Coach-authored pre-race written race plan, process goals, and boats to watch "
+            "(populated for pre_day briefings only)."
+        ),
+    )
+    plan_execution_review: PlanExecutionReview | None = Field(
+        default=None,
+        description=(
+            "Post-race review measuring execution against Day N's morning written race plan and process goals "
+            "(populated for end_of_day briefings when a same-day pre_day plan exists)."
         ),
     )
     next_day_logistics: LogisticsChecklist = Field(
@@ -851,7 +835,8 @@ class RegattaBriefingSynthesis(BaseModel):
     weather_commentary: WeatherCommentaryDraft | None = None
     tidal_tactical_analysis: TacticalTideCurrentAnalysis | None = None
     boat_setup_commentary: BoatSetupCommentaryDraft | None = None
-    strategic_considerations: StrategicConsiderations | None = None
+    strategic_considerations: StrategicConsiderationsDraft | None = None
+    plan_execution_review: PlanExecutionReviewDraft | None = None
     next_day_logistics: LogisticsChecklist
     action_items: list[str] = Field(default_factory=list)
     results_recap: list[DivisionStandingSummary] = Field(default_factory=list)
@@ -884,6 +869,32 @@ class RegattaBriefingSynthesis(BaseModel):
             if self.competitor_feedback is not None
             else None
         )
+        strategic_considerations = (
+            StrategicConsiderations(
+                coach_overview=self.strategic_considerations.coach_overview,
+                start_strategy=list(self.strategic_considerations.start_strategy),
+                beat_plan=list(self.strategic_considerations.beat_plan),
+                run_plan=list(self.strategic_considerations.run_plan),
+                process_goals=list(self.strategic_considerations.process_goals),
+                boats_to_watch=[b.model_copy(deep=True) for b in self.strategic_considerations.boats_to_watch],
+            )
+            if self.strategic_considerations is not None
+            else None
+        )
+        plan_execution_review = (
+            PlanExecutionReview(
+                overall_execution_summary=self.plan_execution_review.overall_execution_summary,
+                start_execution=self.plan_execution_review.start_execution,
+                beat_execution=self.plan_execution_review.beat_execution,
+                run_execution=self.plan_execution_review.run_execution,
+                process_goal_checks=[
+                    c.model_copy(deep=True) for c in self.plan_execution_review.process_goal_checks
+                ],
+                carry_forward_focus=list(self.plan_execution_review.carry_forward_focus),
+            )
+            if self.plan_execution_review is not None
+            else None
+        )
         return RegattaBriefing(
             regatta_id=self.regatta_id,
             regatta_name=self.regatta_name,
@@ -905,11 +916,8 @@ class RegattaBriefingSynthesis(BaseModel):
             weather_briefing=None,
             tidal_current_briefing=None,
             boat_setup_briefing=None,
-            strategic_considerations=(
-                self.strategic_considerations.model_copy(deep=True)
-                if self.strategic_considerations is not None
-                else None
-            ),
+            strategic_considerations=strategic_considerations,
+            plan_execution_review=plan_execution_review,
             next_day_logistics=self.next_day_logistics,
             action_items=list(self.action_items),
             results_recap=list(self.results_recap),

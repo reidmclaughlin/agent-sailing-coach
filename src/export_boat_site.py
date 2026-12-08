@@ -213,7 +213,11 @@ def collect_boat_briefings(
             for stem, shared_br in shared_candidates:
                 regatta_stems.setdefault(stem, shared_br)
 
-        for stem in sorted(regatta_stems):
+        _phase_order = {"pre_regatta": 0, "pre_day": 1, "end_of_day": 2}
+        for stem in sorted(
+            regatta_stems,
+            key=lambda s: (_phase_order.get(regatta_stems[s].phase, 9), s),
+        ):
             collected.append((regatta_dir, stem, regatta_stems[stem]))
 
     return display_name, collected
@@ -254,6 +258,8 @@ def collect_shared_briefings(
                 continue
             collected.append((regatta_dir, jf.stem, briefing))
 
+    _phase_order = {"pre_regatta": 0, "pre_day": 1, "end_of_day": 2}
+    collected.sort(key=lambda item: (item[0].name, _phase_order.get(item[2].phase, 9), item[1]))
     return collected
 
 

@@ -1,15 +1,26 @@
+import json
 from datetime import datetime
+from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
 
-from src.agent.briefing_agent import MorningBriefingAgent, _lookup_prior_races_completed
+from rich.console import Console
+
+from src.agent.briefing_agent import (
+    MorningBriefingAgent,
+    _load_same_day_pre_race_plan,
+    _lookup_prior_races_completed,
+)
 from src.briefing.scheduler import BriefingRequest
 from src.models.briefing import (
     BoatSetupBriefing,
     BoatToWatch,
+    CompetitorFeedbackSection,
     DivisionStandingSummary,
     EventPageMetadata,
     LogisticsChecklist,
+    PlanExecutionReview,
+    ProcessGoalCheck,
     RaceDaySchedule,
     RaceImpactNote,
     RegattaBriefing,
@@ -18,10 +29,16 @@ from src.models.briefing import (
     ResultsExtractionResult,
     StrategicConsiderations,
     VenueLocation,
+    WeatherBriefing,
 )
 from src.models.regatta import EventDocument, RegattaExtractionResult, RegattaInput
+from src.morning_briefing import _print_briefing_summary
 from src.providers.base import RegattaProvider
-from src.render.briefing_renderer import render_briefing_html, render_briefing_markdown
+from src.render.briefing_renderer import (
+    render_briefing_html,
+    render_briefing_markdown,
+    write_briefing_outputs,
+)
 from src.tools.results import (
     filter_results_for_briefing,
     load_results_from_directory,
@@ -592,3 +609,373 @@ def test_backward_compatibility_with_legacy_briefing_json():
         disk_briefing = RegattaBriefing.model_validate_json(sample_disk_json.read_text(encoding="utf-8"))
         assert render_briefing_markdown(disk_briefing)
         assert render_briefing_html(disk_briefing, stem="day_03_2026-11-29_end_of_day")
+
+
+def test_spec008_stage2_schema_budget_and_draft_conversion():
+    schema = RegattaBriefingSynthesis.model_json_schema()
+    schema_bytes = len(json.dumps(schema).encode("utf-8"))
+    assert schema_bytes < 20000, f"Stage 2 schema exceeded 20KB guard: {schema_bytes} bytes"
+    defs = schema.get("$defs", {})
+    assert "StrategicConsiderationsDraft" in defs
+    assert "PlanExecutionReviewDraft" in defs
+    assert "ProcessGoalCheck" in defs
+    assert "weather_strategy" not in defs["StrategicConsiderationsDraft"]["properties"]
+    assert "source_pre_day_file" not in defs["PlanExecutionReviewDraft"]["properties"]
+
+    base = _base_briefing(phase="end_of_day", boat_name="Velvet Hammer")
+    base.plan_execution_review = PlanExecutionReview(
+        source_pre_day_file="day_03_2026-11-29_pre_day.json",
+        overall_execution_summary="Strong Race 4 execution; Race 5 override cost the discard.",
+        start_execution="Won pin end in Race 4 with clean air.",
+        beat_execution="Protected left shift well on Beat 1.",
+        run_execution="Good gybe-set timing into pressure.",
+        process_goal_checks=[
+            ProcessGoalCheck(
+                goal="Clean pin start with full pace at the gun",
+                status="achieved",
+                assessment="Debrief confirms clean pin start at speed in Race 4.",
+            )
+        ],
+        carry_forward_focus=["Assign pit to clear lazy jib sheet tail before every tack."],
+    )
+    synth = RegattaBriefingSynthesis.model_validate(base.model_dump())
+    rebuilt = synth.to_regatta_briefing()
+    assert rebuilt.plan_execution_review is not None
+    assert rebuilt.plan_execution_review.source_pre_day_file == ""
+    assert len(rebuilt.plan_execution_review.process_goal_checks) == 1
+    assert rebuilt.plan_execution_review.process_goal_checks[0].status == "achieved"
+
+
+def test_load_same_day_pre_race_plan_priority_and_strict_per_boat_isolation(tmp_path: Path):
+    regatta_dir = tmp_path / "50577_test"
+    briefings_dir = regatta_dir / "briefings"
+    vh_dir = briefings_dir / "velvet_hammer"
+    vh_dir.mkdir(parents=True)
+
+    # Empty keys -> unavailable
+    assert _load_same_day_pre_race_plan(regatta_dir, day_number=None, target_date=None)["available"] is False
+
+    # Velvet Hammer private pre_day plan in its subfolder
+    vh_pre = _base_briefing(phase="pre_day", boat_name="Velvet Hammer")
+    vh_pre.weather_briefing = WeatherBriefing(
+        target_date="2026-11-29",
+        headline_summary="SSE 8-12 kt backing left.",
+        wind_range_kts="8.0–12.0 kt",
+        dominant_wind_dir="SSE (155°)",
+    )
+    vh_pre.strategic_considerations = StrategicConsiderations(
+        coach_overview="Own the pin end and protect the left.",
+        process_goals=[
+            "Win the pin end with clean air and full pace at the gun.",
+            "Keep active and lazy jib sheets separated on every tack.",
+        ],
+        start_strategy=["Sight line bias at T-6 min and protect pin lane."],
+        beat_plan=["Work left-middle for the persistent backing shift."],
+        run_plan=["Gybe onto port into the shoreline puff band."],
+    )
+    (vh_dir / "day_03_2026-11-29_pre_day.json").write_text(vh_pre.model_dump_json(), encoding="utf-8")
+
+    # Root also contains a legacy Velvet Hammer tagged file (must NOT leak to Dragonfly or generic)
+    legacy_vh_root = _base_briefing(phase="pre_day", boat_name="Velvet Hammer")
+    legacy_vh_root.strategic_considerations = StrategicConsiderations(coach_overview="VH root legacy plan.")
+    (briefings_dir / "day_03_2026-11-29_pre_day.json").write_text(
+        legacy_vh_root.model_dump_json(), encoding="utf-8"
+    )
+
+    # 1. Velvet Hammer loads its own subfolder plan first
+    vh_loaded = _load_same_day_pre_race_plan(
+        regatta_dir, day_number=3, target_date="2026-11-29", boat_name="Velvet Hammer"
+    )
+    assert vh_loaded["available"] is True
+    assert vh_loaded["source_pre_day_file"] == "day_03_2026-11-29_pre_day.json"
+    assert vh_loaded["has_process_goals"] is True
+    assert vh_loaded["weather_headline"] == "SSE 8-12 kt backing left."
+    assert "8.0–12.0 kt" in vh_loaded["weather_wind_summary"]
+    assert len(vh_loaded["strategic_considerations"]["process_goals"]) == 2
+
+    # 2. Strict per-boat isolation: Dragonfly has NO folder plan, root file belongs to VH -> unavailable!
+    df_loaded = _load_same_day_pre_race_plan(
+        regatta_dir, day_number=3, target_date="2026-11-29", boat_name="Dragonfly"
+    )
+    assert df_loaded["available"] is False
+    assert df_loaded["strategic_considerations"] is None
+
+    # 3. Boat-agnostic lookup ignores VH-tagged root file -> unavailable!
+    gen_loaded = _load_same_day_pre_race_plan(
+        regatta_dir, day_number=3, target_date="2026-11-29", boat_name=None
+    )
+    assert gen_loaded["available"] is False
+
+    # 4. Shared (untagged) root file with lower-priority filename works for both boat-agnostic and Dragonfly fallback
+    shared_pre = _base_briefing(phase="pre_day", boat_name=None)
+    shared_pre.strategic_considerations = StrategicConsiderations(
+        coach_overview="Shared fleet pre-day plan.",
+        process_goals=["Complete pre-start line sight and drift check by T-5."],
+        start_strategy=["Check current set on RC anchor line."],
+    )
+    (briefings_dir / "day_03_pre_day.json").write_text(shared_pre.model_dump_json(), encoding="utf-8")
+
+    gen_shared = _load_same_day_pre_race_plan(
+        regatta_dir, day_number=3, target_date="2026-11-29", boat_name=None
+    )
+    assert gen_shared["available"] is True
+    assert gen_shared["source_pre_day_file"] == "day_03_pre_day.json"
+    assert gen_shared["strategic_considerations"]["coach_overview"] == "Shared fleet pre-day plan."
+
+    df_fallback = _load_same_day_pre_race_plan(
+        regatta_dir, day_number=3, target_date="2026-11-29", boat_name="Dragonfly"
+    )
+    assert df_fallback["available"] is True
+    assert df_fallback["source_pre_day_file"] == "day_03_pre_day.json"
+
+
+def test_agent_written_race_plan_and_end_of_day_plan_execution_review(tmp_path: Path):
+    md_path = tmp_path / "SI.md"
+    md_path.write_text("Annapolis Yacht Club. VHF 71.", encoding="utf-8")
+    results_dir = tmp_path / "results"
+    results_dir.mkdir()
+    (results_dir / "50577_J105.md").write_text(_DAY3_J105_MD, encoding="utf-8")
+
+    regatta_dir = tmp_path / "r50577"
+    vh_dir = regatta_dir / "briefings" / "velvet_hammer"
+    vh_dir.mkdir(parents=True)
+
+    # Seed Day 3 morning pre_day plan for Velvet Hammer (2 morning process goals)
+    morning_pre = _base_briefing(phase="pre_day", boat_name="Velvet Hammer")
+    morning_pre.strategic_considerations = StrategicConsiderations(
+        coach_overview="Sail clean pin starts and protect the left shift.",
+        process_goals=[
+            "Win the pin end with clean air and full pace at the gun",
+            "Keep active and lazy jib sheets separated on every tack",
+        ],
+        start_strategy=["Hold pin lane at T-45s with room to accelerate."],
+        beat_plan=["Protect left shift and cover Juggernaut from above."],
+        run_plan=["Gybe early into the shoreline pressure lane."],
+    )
+    (vh_dir / "day_03_2026-11-29_pre_day.json").write_text(morning_pre.model_dump_json(), encoding="utf-8")
+
+    captured: dict[str, list] = {"tools": [], "prompts": []}
+
+    class _PlanReviewModels:
+        def __init__(self, mode: str):
+            self.mode = mode
+
+        def generate_content(self, *, model, contents, config):
+            names = [
+                fd.name
+                for t in (config.tools or [])
+                for fd in (t.function_declarations or [])
+            ]
+            captured["tools"].append(names)
+            # Intentionally exit Stage 1 without calling get_pre_race_plan to verify safety net!
+            return SimpleNamespace(function_calls=[], candidates=[], text="Research notes.")
+
+        def generate_content_stream(self, *, model, contents, config):
+            captured["prompts"].append(str(contents))
+            if self.mode == "pre_day":
+                b = _base_briefing(phase="pre_day", boat_name="Velvet Hammer")
+                b.strategic_considerations = morning_pre.strategic_considerations
+                # Attempt to sneak plan_execution_review into pre_day (must be forced to None)
+                b.plan_execution_review = PlanExecutionReview(overall_execution_summary="Should be stripped.")
+            else:
+                b = _base_briefing(phase="end_of_day", boat_name="Velvet Hammer")
+                # Only grade 1 of the 2 morning goals; deterministic finalizer must backfill goal #2 as unobserved!
+                b.plan_execution_review = PlanExecutionReview(
+                    overall_execution_summary="Unobserved on-water execution pending crew debrief.",
+                    start_execution="Debrief question: did you get clean air at the pin end?",
+                    beat_execution="Debrief question: did the left shift materialize as forecast?",
+                    run_execution="Debrief question: which gybe lane paid downwind?",
+                    process_goal_checks=[
+                        ProcessGoalCheck(
+                            goal="Win the pin end with clean air and full pace at the gun",
+                            status="unobserved",
+                            assessment="No debrief notes submitted yet — confirm start execution with crew.",
+                        )
+                    ],
+                    carry_forward_focus=["Log start-line bias and tack hygiene in tonight's debrief."],
+                )
+            synth = RegattaBriefingSynthesis.model_validate(b.model_dump())
+            yield SimpleNamespace(text=synth.model_dump_json())
+
+    provider = _StubProvider(md_path, results_dir)
+    regatta_vh = RegattaInput(regatta_id="50577", name="AYC Frostbite", boat_class="J/105", boat_name="Velvet Hammer")
+
+    # 1. pre_day: get_pre_race_plan NOT exposed; written race plan preserved; plan_execution_review forced None
+    pre_agent = MorningBriefingAgent(model="gemini-3.6-flash", client=SimpleNamespace(models=_PlanReviewModels("pre_day")))
+    req_pre = BriefingRequest(phase="pre_day", day_number=3, target_date="2026-11-29", reason="Day 3 pre")
+    out_pre = pre_agent.generate_briefing(regatta_vh, provider, regatta_dir, req_pre)
+    assert "get_pre_race_plan" not in captured["tools"][-1]
+    assert out_pre.plan_execution_review is None
+    assert out_pre.strategic_considerations is not None
+    assert len(out_pre.strategic_considerations.process_goals) == 2
+    assert "PRE-RACE STRATEGIC CONSIDERATIONS RULE" in captured["prompts"][-1]
+    assert "Written Race Plan & Process Goals" in captured["prompts"][-1]
+    assert "STRICTLY PROHIBIT finish-place" in captured["prompts"][-1]
+
+    # 2. end_of_day WITH saved pre_day plan: get_pre_race_plan declared + safety net runs + source stamped + goal #2 backfilled
+    eod_agent = MorningBriefingAgent(model="gemini-3.6-flash", client=SimpleNamespace(models=_PlanReviewModels("end_of_day")))
+    req_eod = BriefingRequest(phase="end_of_day", day_number=3, target_date="2026-11-29", reason="Day 3 EOD")
+    out_eod = eod_agent.generate_briefing(regatta_vh, provider, regatta_dir, req_eod)
+    assert "get_pre_race_plan" in captured["tools"][-1]
+    assert "POST-RACE PLAN EXECUTION REVIEW RULE" in captured["prompts"][-1]
+    assert "NO competitor debrief notes were found" in captured["prompts"][-1]
+    assert out_eod.plan_execution_review is not None
+    assert out_eod.plan_execution_review.source_pre_day_file == "day_03_2026-11-29_pre_day.json"
+    assert len(out_eod.plan_execution_review.process_goal_checks) == 2
+    assert all(c.status == "unobserved" for c in out_eod.plan_execution_review.process_goal_checks)
+    assert any("Morning Written Race Plan: day_03_2026-11-29_pre_day.json" in s for s in out_eod.sources_used)
+
+    # 3. end_of_day WITHOUT saved pre_day plan (Dragonfly): deterministically forces plan_execution_review = None
+    regatta_df = RegattaInput(regatta_id="50577", name="AYC Frostbite", boat_class="J/105", boat_name="Dragonfly")
+    out_df = eod_agent.generate_briefing(regatta_df, provider, regatta_dir, req_eod)
+    assert out_df.plan_execution_review is None
+
+    # 4. end_of_day with LEGACY Spec 007 pre_day JSON (no process_goals): clears hallucinated process_goal_checks
+    df_dir = regatta_dir / "briefings" / "dragonfly"
+    df_dir.mkdir(parents=True)
+    legacy_pre = _base_briefing(phase="pre_day", boat_name="Dragonfly")
+    legacy_pre.strategic_considerations = StrategicConsiderations(
+        coach_overview="Legacy Spec 007 plan.",
+        weather_strategy=["Favor the left in backing breeze."],
+    )
+    (df_dir / "day_03_2026-11-29_pre_day.json").write_text(legacy_pre.model_dump_json(), encoding="utf-8")
+    out_df_legacy = eod_agent.generate_briefing(regatta_df, provider, regatta_dir, req_eod)
+    assert out_df_legacy.plan_execution_review is not None
+    assert out_df_legacy.plan_execution_review.source_pre_day_file == "day_03_2026-11-29_pre_day.json"
+    assert out_df_legacy.plan_execution_review.process_goal_checks == []
+
+
+def test_render_written_race_plan_page_eod_review_and_cli_summary(tmp_path: Path, monkeypatch):
+    briefings_dir = tmp_path / "briefings"
+
+    pre = _base_briefing(phase="pre_day", boat_name="Velvet Hammer")
+    pre.previous_day_summary = "Day 2 completed Races 2 and 3."
+    pre.boat_setup_briefing = BoatSetupBriefing(
+        boat_name="Velvet Hammer",
+        boat_class="J/105",
+        tuning_guide_title="Doyle J/105 Tuning Guide",
+        setup_headline="Medium rig tune.",
+    )
+    pre.strategic_considerations = StrategicConsiderations(
+        coach_overview="Own clean pin starts and execute crisp tack hygiene.",
+        process_goals=[
+            "Conquer the pin start with clean air and full pace at the gun",
+            "Keep active and lazy jib sheets separated on every tack — zero overrides",
+        ],
+        start_strategy=["Run a 60-second time-distance check on the pin end at T-5."],
+        beat_plan=["Work left-middle on the persistent backing shift."],
+        run_plan=["Gybe onto port into shoreline pressure puffs."],
+        boats_to_watch=[
+            BoatToWatch(
+                boat_name="Juggernaut (USA 322)",
+                watch_category="Direct Rival Ahead",
+                standing_or_context="2nd overall, 3 pts ahead.",
+                tactical_guidance="Stay between Juggernaut and the left shift.",
+            )
+        ],
+    )
+
+    pre_paths = write_briefing_outputs(
+        pre, briefings_dir, stem="day_03_2026-11-29_pre_day", boat_slug="velvet_hammer"
+    )
+    assert "race_plan_html" in pre_paths
+    assert pre_paths["race_plan_html"].exists()
+
+    pre_md = pre_paths["md"].read_text(encoding="utf-8")
+    assert "### Process Goals (How Today Will Be Measured)" in pre_md
+    assert "### Written Race Plan" in pre_md
+    assert "#### Start Strategy" in pre_md
+    assert "#### Beat Plan (Upwind)" in pre_md
+    assert "#### Run Plan (Downwind)" in pre_md
+    assert "### Weather & Tactical Strategy" not in pre_md
+
+    pre_html = pre_paths["html"].read_text(encoding="utf-8")
+    assert "Process Goals (How Today Will Be Measured)" in pre_html
+    assert "Open Written Race Plan &rarr;" in pre_html
+    assert "day_03_2026-11-29_pre_day_race_plan.html?from=day_03_2026-11-29_pre_day.html" in pre_html
+    assert (
+        pre_html.index('id="boat-setup-briefing"')
+        < pre_html.index('id="strategic-considerations"')
+        < pre_html.index("<h2>Previous Day Summary</h2>")
+    )
+
+    rp_html = pre_paths["race_plan_html"].read_text(encoding="utf-8")
+    assert "Written Race Plan &amp; Process Goals" in rp_html
+    assert "Start Strategy" in rp_html
+    assert "Beat Plan (Upwind)" in rp_html
+    assert "Run Plan (Downwind)" in rp_html
+    assert "Juggernaut (USA 322)" in rp_html
+
+    boat_hub_html = pre_paths["boat_hub"].read_text(encoding="utf-8")
+    assert "Written Race Plan" in boat_hub_html
+
+    # Now render end_of_day with Plan Execution Review & Competitor Feedback
+    eod = _base_briefing(phase="end_of_day", boat_name="Velvet Hammer")
+    eod.competitor_feedback = CompetitorFeedbackSection(
+        scope="race_day",
+        days_covered=[3],
+        submissions_count=1,
+        source_files=["day3-feedback-velvethammer.md"],
+        summary="Strong Race 4 start; winch override forced Race 5 DNF.",
+    )
+    eod.plan_execution_review = PlanExecutionReview(
+        source_pre_day_file="day_03_2026-11-29_pre_day.json",
+        overall_execution_summary="Nailed Race 4 start plan; Race 5 sheet override cost the throwout.",
+        start_execution="Clean pin-end start at full pace in Race 4.",
+        beat_execution="Held left-middle lane well up Beat 1.",
+        run_execution="Unobserved on Race 5 after retirement; Race 4 gybe timing paid.",
+        process_goal_checks=[
+            ProcessGoalCheck(
+                goal="Conquer the pin start with clean air and full pace at the gun",
+                status="achieved",
+                assessment="Race 4 pin start launched cleanly into the left shift.",
+            ),
+            ProcessGoalCheck(
+                goal="Keep active and lazy jib sheets separated on every tack — zero overrides",
+                status="missed",
+                assessment="Winch override in Race 5 led to retirement (15.0/DNF).",
+            ),
+        ],
+        carry_forward_focus=["Assign pit to clear lazy jib sheet before every tack call."],
+    )
+    eod_paths = write_briefing_outputs(
+        eod, briefings_dir, stem="day_03_2026-11-29_end_of_day", boat_slug="velvet_hammer"
+    )
+    eod_md = eod_paths["md"].read_text(encoding="utf-8")
+    assert "## Plan Execution Review" in eod_md
+    assert "### Process Goals Scorecard" in eod_md
+    assert "| Conquer the pin start with clean air and full pace at the gun | **Achieved** |" in eod_md
+    assert "#### Start Execution" in eod_md
+    assert "### Carry-Forward Coaching Focus" in eod_md
+    assert (
+        eod_md.index("## Standings & Race Results Recap")
+        < eod_md.index("## Plan Execution Review")
+        < eod_md.index("## Competitor Feedback & On-Water Debrief")
+    )
+
+    eod_html = eod_paths["html"].read_text(encoding="utf-8")
+    assert 'id="plan-execution-review"' in eod_html
+    assert "View Morning Written Race Plan &rarr;" in eod_html
+    assert "day_03_2026-11-29_pre_day_race_plan.html?from=day_03_2026-11-29_end_of_day.html" in eod_html
+    assert "goal-achieved" in eod_html
+    assert "goal-missed" in eod_html
+    assert "Carry-Forward Coaching Focus" in eod_html
+    assert (
+        eod_html.index('id="standings-recap"')
+        < eod_html.index('id="plan-execution-review"')
+        < eod_html.index('id="competitor-feedback"')
+    )
+
+    # Verify CLI _print_briefing_summary rows for pre_day and end_of_day
+    import src.morning_briefing as mb_mod
+
+    buf = StringIO()
+    monkeypatch.setattr(mb_mod, "console", Console(file=buf, force_terminal=False, width=120))
+    _print_briefing_summary(pre, pre_paths, "total 1.0s")
+    _print_briefing_summary(eod, eod_paths, "total 1.0s")
+    cli_out = buf.getvalue()
+    assert "Strategic Brief" in cli_out
+    assert "2 process goal(s)" in cli_out
+    assert "Written Race Plan" in cli_out
+    assert "Plan Review" in cli_out
+    assert "1 achieved, 1 missed" in cli_out

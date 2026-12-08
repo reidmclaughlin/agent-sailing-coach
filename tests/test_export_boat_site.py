@@ -30,8 +30,11 @@ from src.models.briefing import (
     CourseMark,
     LogisticsChecklist,
     NOAAStationInfo,
+    PlanExecutionReview,
+    ProcessGoalCheck,
     RegattaBriefing,
     RegattaSummary,
+    StrategicConsiderations,
     TacticalTideCurrentAnalysis,
     TidalCurrentBriefing,
     TideEvent,
@@ -477,3 +480,61 @@ def test_export_shared_bundle_excludes_boat_subfolders_and_legacy_boat_briefings
     )
     assert rc_ok == 0
     assert (tmp_path / "dist_cli" / "ayc-frostbite-briefings" / "index.html").exists()
+
+
+def test_export_boat_site_race_plan_page_and_safe_eod_links(tmp_path: Path):
+    """Exporting a boat with pre_day + end_of_day links cleanly to race_plan.html with zero broken links;
+    an end_of_day whose morning plan is absent from the bundle renders plain text instead of a dead link."""
+    regattas_dir = tmp_path / "regattas"
+    reg_slug = "50577_AYC_Frostbite"
+    reg_dir = regattas_dir / reg_slug
+    briefings_dir = reg_dir / "briefings"
+    (reg_dir / "images").mkdir(parents=True)
+    (reg_dir / "images" / "course_p1.png").write_bytes(b"PNGDATA")
+
+    # 1. Velvet Hammer has BOTH Day 3 pre_day (Written Race Plan) and Day 3 end_of_day (Plan Execution Review)
+    vh_pre = _make_boat_briefing(boat_name="Velvet Hammer", sailmaker="Doyle", phase="pre_day")
+    vh_pre.strategic_considerations = StrategicConsiderations(
+        coach_overview="Clean pin starts and crisp tack hygiene.",
+        process_goals=["Win the pin end at full pace."],
+        start_strategy=["Sight line bias at T-6."],
+        beat_plan=["Favor left-middle lane."],
+        run_plan=["Gybe into shoreline pressure."],
+    )
+    vh_eod = _make_boat_briefing(boat_name="Velvet Hammer", sailmaker="Doyle", phase="end_of_day")
+    vh_eod.plan_execution_review = PlanExecutionReview(
+        source_pre_day_file="day_03_2026-11-29_pre_day.json",
+        overall_execution_summary="Strong start execution.",
+        process_goal_checks=[
+            ProcessGoalCheck(goal="Win the pin end at full pace.", status="achieved", assessment="Clean launch.")
+        ],
+    )
+    write_briefing_outputs(vh_pre, briefings_dir, stem="day_03_2026-11-29_pre_day", boat_slug="velvet_hammer")
+    write_briefing_outputs(vh_eod, briefings_dir, stem="day_03_2026-11-29_end_of_day", boat_slug="velvet_hammer")
+
+    # 2. Dragonfly has ONLY Day 3 end_of_day referencing a shared root pre_day NOT exported when include_shared=False
+    df_eod = _make_boat_briefing(boat_name="Dragonfly", sailmaker="North Sails", phase="end_of_day")
+    df_eod.plan_execution_review = PlanExecutionReview(
+        source_pre_day_file="day_03_2026-11-29_pre_day.json",
+        overall_execution_summary="Evaluated against shared morning plan.",
+    )
+    write_briefing_outputs(df_eod, briefings_dir, stem="day_03_2026-11-29_end_of_day", boat_slug="dragonfly")
+
+    dist_dir = tmp_path / "dist"
+    vh_res = export_boat_bundle(regattas_dir, dist_dir, "velvet_hammer", boat_name_hint="Velvet Hammer")
+    df_res = export_boat_bundle(regattas_dir, dist_dir, "dragonfly", boat_name_hint="Dragonfly")
+
+    vh_rp = vh_res.bundle_dir / reg_slug / "briefings" / "day_03_2026-11-29_pre_day_race_plan.html"
+    vh_eod_html = (vh_res.bundle_dir / reg_slug / "briefings" / "day_03_2026-11-29_end_of_day.html").read_text(
+        encoding="utf-8"
+    )
+    assert vh_rp.exists()
+    assert "day_03_2026-11-29_pre_day_race_plan.html?from=day_03_2026-11-29_end_of_day.html" in vh_eod_html
+    _assert_no_broken_local_links(vh_res.bundle_dir)
+
+    df_eod_html = (df_res.bundle_dir / reg_slug / "briefings" / "day_03_2026-11-29_end_of_day.html").read_text(
+        encoding="utf-8"
+    )
+    assert "View Morning Written Race Plan" not in df_eod_html
+    assert "day_03_2026-11-29_pre_day.json" in df_eod_html
+    _assert_no_broken_local_links(df_res.bundle_dir)
