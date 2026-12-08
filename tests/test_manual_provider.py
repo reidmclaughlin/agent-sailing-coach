@@ -376,6 +376,103 @@ def test_manual_fleet_entries_csv_and_empty_graceful(tmp_path: Path):
     assert filtered["divisions"][0]["boats_count"] == 2
     assert len(filtered["highlighted_boat_entries"]) == 1
 
+    # RegattaNetwork-style nested HTML registration list (Skipper / Bow/Sail# / Class / Hometown / Yacht Club)
+    rn_regatta = RegattaInput(
+        regatta_id="2027-viper-winter-series-1",
+        name="2027 Viper Winter Series 1",
+        provider="manual",
+        boat_class="Viper",
+    )
+    rn_dir = tmp_path / rn_regatta.slug
+    rn_fleet_dir = rn_dir / "input" / "fleet"
+    rn_fleet_dir.mkdir(parents=True)
+    (rn_fleet_dir / "Registration List.html").write_text(
+        """<html><body>
+        <table id="mainTable"><tr><td>
+          <table><tr><td>
+            <table>
+              <tr>
+                <td>&nbsp;</td>
+                <td><a href="#">Skipper</a></td>
+                <td><a href="#">Bow/Sail#</a></td>
+                <td><a href="#">Class</a></td>
+                <td>Hometown</td>
+                <td><a href="#">Yacht Club</a></td>
+              </tr>
+              <tr>
+                <td>1.</td><td> Travis Yates </td><td> -  244 </td><td> Viper </td>
+                <td> Sarasota, Florida </td><td> Sarasota Sailing Squadron </td>
+              </tr>
+              <tr>
+                <td>2.</td><td> Henry Amthor </td><td> -  USA 227 </td><td> Viper </td>
+                <td> Hampton, VA </td><td> Hampton YC </td>
+              </tr>
+            </table>
+          </td></tr></table>
+        </td></tr></table>
+        </body></html>""",
+        encoding="utf-8",
+    )
+    rn_fleet = provider.ensure_fleet_entries(rn_regatta, rn_dir)
+    assert len(rn_fleet.divisions) == 1
+    assert rn_fleet.divisions[0].division == "Viper"
+    assert rn_fleet.divisions[0].boats_count == 2
+    assert rn_fleet.divisions[0].entries[0].owner_skipper == "Travis Yates"
+    assert rn_fleet.divisions[0].entries[0].sail_number == "244"
+    assert rn_fleet.divisions[0].entries[0].home_port == "Sarasota, Florida"
+    assert rn_fleet.divisions[0].entries[0].yacht_club == "Sarasota Sailing Squadron"
+    assert rn_fleet.divisions[0].entries[1].sail_number == "USA 227"
+
+    rn_filtered = filter_fleet_entries_for_briefing(rn_fleet, division_filter="Viper 640")
+    assert rn_filtered["total_regatta_boats"] == 2
+    assert len(rn_filtered["divisions"]) == 1
+
+
+def test_notice_board_url_never_renders_manual_pseudo_uri():
+    from src.models.briefing import LogisticsChecklist, RegattaBriefing, RegattaSummary, VenueLocation
+    from src.render.briefing_renderer import (
+        render_briefing_html,
+        render_briefing_markdown,
+        safe_notice_board_url,
+    )
+
+    def _make_briefing(event_url: str, nb_url: str) -> RegattaBriefing:
+        return RegattaBriefing(
+            regatta_id="2027-viper-winter-series-1",
+            regatta_name="2027 Viper Winter Series 1",
+            provider="manual",
+            event_url=event_url,
+            phase="pre_regatta",
+            generated_at="2026-12-08T16:40:00-05:00",
+            headline="Pre-Regatta Briefing",
+            executive_summary="Racing on Sarasota Bay.",
+            regatta_summary=RegattaSummary(
+                regatta_name="2027 Viper Winter Series 1",
+                venue=VenueLocation(venue_name="Sarasota Sailing Squadron"),
+                official_notice_board_url=nb_url,
+            ),
+            next_day_logistics=LogisticsChecklist(vhf_channels=["VHF Ch 72"]),
+        )
+
+    # 1. manual:// event_url + real https:// notice board URL -> uses https:// everywhere
+    b_mixed = _make_briefing("manual://2027-viper-winter-series-1", "https://www.regattanetwork.com/event/31919#_home")
+    assert safe_notice_board_url(b_mixed) == "https://www.regattanetwork.com/event/31919#_home"
+    html_mixed = render_briefing_html(b_mixed, stem="pre_regatta")
+    assert 'href="manual://' not in html_mixed
+    assert html_mixed.count('href="https://www.regattanetwork.com/event/31919#_home"') == 2
+
+    # 2. Specific event_url beats bare homepage official_notice_board_url
+    b_specific = _make_briefing("https://www.regattanetwork.com/event/31919#_home", "https://www.regattanetwork.com")
+    assert safe_notice_board_url(b_specific) == "https://www.regattanetwork.com/event/31919#_home"
+
+    # 3. Only manual:// -> omits broken link completely
+    b_none = _make_briefing("manual://2027-viper-winter-series-1", "")
+    assert safe_notice_board_url(b_none) == ""
+    html_none = render_briefing_html(b_none, stem="pre_regatta")
+    assert 'href="manual://' not in html_none
+    assert "Official Notice Board</a>" not in html_none
+    assert "manual://" not in render_briefing_markdown(b_none)
+
 
 def test_manual_cli_init_sync_and_get_regatta_details(tmp_path: Path):
     csv_path = tmp_path / "regattas.csv"

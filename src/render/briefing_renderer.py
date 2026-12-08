@@ -136,6 +136,26 @@ def format_tidal_bullets(text: str) -> list[tuple[str, str]]:
     return bullets
 
 
+def safe_notice_board_url(briefing: RegattaBriefing) -> str:
+    """Return a valid http(s) Official Notice Board URL, never a `manual://` pseudo-URI."""
+    candidates: list[str] = []
+    for raw in (
+        getattr(briefing.regatta_summary, "official_notice_board_url", "") or "",
+        getattr(briefing, "event_url", "") or "",
+    ):
+        url = str(raw).strip()
+        if url.lower().startswith(("http://", "https://")):
+            candidates.append(url)
+    if not candidates:
+        return ""
+    if len(candidates) >= 2:
+        first, second = candidates[0].rstrip("/"), candidates[1].rstrip("/")
+        # Prefer a specific event URL over a bare domain homepage (e.g. regattanetwork.com/event/31919 vs regattanetwork.com)
+        if second.lower().startswith(first.lower() + "/"):
+            return candidates[1]
+    return candidates[0]
+
+
 def _jinja_env() -> Environment:
     env = Environment(
         loader=FileSystemLoader(str(TEMPLATES_DIR)),
@@ -144,6 +164,7 @@ def _jinja_env() -> Environment:
     env.filters["quick_tune_band_anchor"] = quick_tune_band_anchor_id
     env.filters["resolve_regatta_path"] = resolve_regatta_relpath
     env.filters["tidal_bullets"] = format_tidal_bullets
+    env.globals["notice_board_url"] = safe_notice_board_url
     return env
 
 
@@ -392,12 +413,86 @@ def _render_weather_markdown(briefing: RegattaBriefing) -> list[str]:
     return lines
 
 
+def _render_daily_weather_markdown(briefing: RegattaBriefing) -> list[str]:
+    if (
+        briefing.phase != "pre_regatta"
+        or not briefing.daily_weather
+        or not briefing.daily_weather.days
+    ):
+        return []
+    dw = briefing.daily_weather
+    lines: list[str] = [
+        f"## Regatta Daily Weather Outlook ({len(dw.days)} Race Day{'s' if len(dw.days) != 1 else ''})",
+        "",
+    ]
+    if dw.headline_summary:
+        lines.extend([dw.headline_summary, ""])
+    meta_bits: list[str] = []
+    if dw.wind_summary_kts:
+        meta_bits.append(f"**Wind:** {dw.wind_summary_kts}")
+    if dw.temp_summary_f:
+        meta_bits.append(f"**Temperature:** {dw.temp_summary_f}")
+    if dw.precip_summary:
+        meta_bits.append(f"**Precipitation:** {dw.precip_summary}")
+    if meta_bits:
+        lines.append("- " + " · ".join(meta_bits))
+    if dw.fetched_at:
+        lines.append(f"- **Provider & Fetched At:** `{dw.provider}` at `{dw.fetched_at}`")
+    if dw.availability_note:
+        lines.append(f"- *Note:* {dw.availability_note}")
+    lines.append("")
+
+    lines.extend(
+        [
+            "### Daily Aggregation Weather Data (OpenWeatherMap One Call API 4.0)",
+            "",
+            "| Race Day | Date | Temp Day (°F) | Low–High (°F) | Wind (kt) | Direction | Precipitation | Conditions |",
+            "| --- | --- | --- | --- | --- | --- | --- | --- |",
+        ]
+    )
+    for d in dw.days:
+        day_lbl = f"Day {d.day_number}" if d.day_number is not None else "Race Day"
+        date_lbl = f"{d.date} ({d.day_of_week})" if d.day_of_week else d.date
+        t_day = (
+            f"{d.temp_day_f:.0f}°F ({d.temp_day_c:.1f}°C)"
+            if d.temp_day_f is not None and d.temp_day_c is not None
+            else (f"{d.temp_day_f:.0f}°F" if d.temp_day_f is not None else "—")
+        )
+        t_lh = (
+            f"{d.temp_min_f:.0f}°F–{d.temp_max_f:.0f}°F"
+            if d.temp_min_f is not None and d.temp_max_f is not None
+            else "—"
+        )
+        if d.wind_speed_kts is not None:
+            w_txt = f"{d.wind_speed_kts:.1f} kt"
+            if d.wind_gust_kts is not None and d.wind_gust_kts > d.wind_speed_kts:
+                w_txt += f" (gust {d.wind_gust_kts:.1f} kt)"
+        else:
+            w_txt = "—"
+        dir_txt = f"{d.wind_deg:03d}° {d.wind_cardinal}".strip() if d.wind_deg is not None else "—"
+        p_txt = f"{d.precip_mm:.1f} mm ({d.precip_in:.2f} in)" if d.precip_mm > 0.0 else "0.0 mm"
+        if d.precip_prob_pct is not None:
+            p_txt += f" · {d.precip_prob_pct}%"
+        cond_txt = d.weather_description or d.weather_main or "—"
+        lines.append(
+            f"| {day_lbl} | {date_lbl} | {t_day} | {t_lh} | {w_txt} | {dir_txt} | {p_txt} | {cond_txt} |"
+        )
+    lines.append("")
+
+    if dw.tactical_notes:
+        lines.extend(["### Pre-Regatta Weather Prep Takeaways", ""])
+        for note in dw.tactical_notes:
+            lines.append(f"- {note}")
+        lines.append("")
+    return lines
+
+
 def _render_tidal_markdown(
     briefing: RegattaBriefing,
     *,
     regatta_asset_prefix: str = "../",
 ) -> list[str]:
-    if not briefing.tidal_current_briefing:
+    if briefing.phase == "pre_regatta" or not briefing.tidal_current_briefing:
         return []
     tb = briefing.tidal_current_briefing
     if tb.tactical_weighting == "bathymetry_modeled_current":
@@ -897,9 +992,11 @@ def render_briefing_markdown(
         f"- **Venue:** {venue.venue_name}" + (f" ({venue.racing_area})" if venue.racing_area else ""),
         f"- **Coordinates (Lat, Lon):** {coords_str}",
         f"- **Timezone:** `{venue.timezone}`",
-        f"- **Official Notice Board:** {briefing.regatta_summary.official_notice_board_url or briefing.event_url}",
-        f"- **Generated At:** `{briefing.generated_at}`",
     ]
+    nb_url = safe_notice_board_url(briefing)
+    if nb_url:
+        lines.append(f"- **Official Notice Board:** {nb_url}")
+    lines.append(f"- **Generated At:** `{briefing.generated_at}`")
     if briefing.boat_class_focus:
         lines.append(f"- **Class Focus:** `{briefing.boat_class_focus}`")
     if briefing.boat_name_focus:
@@ -991,6 +1088,7 @@ def render_briefing_markdown(
         lines.append("")
 
     lines.extend(_render_weather_markdown(briefing))
+    lines.extend(_render_daily_weather_markdown(briefing))
     lines.extend(_render_tidal_markdown(briefing, regatta_asset_prefix=regatta_asset_prefix))
     lines.extend(_render_boat_setup_markdown(briefing))
     lines.extend(_render_strategic_considerations_markdown(briefing))
@@ -1890,6 +1988,8 @@ def tides_currents_filename(stem: str) -> str:
 
 
 def _has_tides_currents_tables(briefing: RegattaBriefing) -> bool:
+    if briefing.phase == "pre_regatta":
+        return False
     tb = briefing.tidal_current_briefing
     if not tb:
         return False

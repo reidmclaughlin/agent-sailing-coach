@@ -35,6 +35,7 @@ from src.weather.base import (
     c_to_f,
     degrees_to_cardinal,
     meters_to_nm,
+    mm_to_inches,
     ms_to_knots,
     parse_race_window,
     resolve_weather_target,
@@ -42,6 +43,8 @@ from src.weather.base import (
 from src.weather.openweathermap import (
     DailyQuotaLedger,
     OpenWeatherMapOneCall4Provider,
+    _cluster_dates_into_1day_windows,
+    parse_owm_daily_node,
     redact_secrets,
     sanitize_url,
 )
@@ -916,4 +919,417 @@ def test_wind_trend_chart_unwraps_north_wraparound_and_interpolates_first_warnin
     assert single_chart is not None
     assert len(single_chart["points"]) == 1
     assert single_chart["sustained_area"] == ""
+
+
+def _sample_onecall4_daily_node(
+    year: int,
+    month: int,
+    day: int,
+    *,
+    temp_day_c: float = 21.64,
+    temp_min_c: float = 18.98,
+    temp_max_c: float = 22.03,
+    wind_ms: float = 8.81,
+    wind_deg: int = 175,
+    wind_gust_ms: float | None = None,
+    rain_mm: float | None = 9.73,
+    pop: float | None = None,
+    weather_main: str = "Rain",
+    weather_desc: str = "moderate rain",
+) -> dict:
+    dt_utc = int(datetime(year, month, day, 0, 0, tzinfo=timezone.utc).timestamp())
+    node: dict = {
+        "dt": dt_utc,
+        "temp": {
+            "day": temp_day_c,
+            "min": temp_min_c,
+            "max": temp_max_c,
+            "night": temp_min_c,
+            "eve": temp_day_c - 0.1,
+            "morn": temp_min_c + 0.6,
+        },
+        "feels_like": {
+            "day": temp_day_c,
+            "night": temp_min_c,
+            "eve": temp_day_c - 0.1,
+            "morn": temp_min_c + 0.6,
+        },
+        "pressure": 1009.12,
+        "humidity": 76,
+        "dew_point": 17.43,
+        "wind_speed": wind_ms,
+        "wind_deg": wind_deg,
+        "weather": [
+            {
+                "id": 501,
+                "main": weather_main,
+                "description": weather_desc,
+                "icon": "10d",
+            }
+        ],
+        "clouds": 58,
+    }
+    if wind_gust_ms is not None:
+        node["wind_gust"] = wind_gust_ms
+    if rain_mm is not None:
+        node["rain"] = rain_mm
+    if pop is not None:
+        node["pop"] = pop
+    return node
+
+
+def test_owm_onecall4_daily_aggregation_batching_cache_quota_and_errors(tmp_path: Path):
+    from datetime import date as _date
+
+    assert mm_to_inches(25.4) == 1.0
+
+    # Window clustering batches consecutive & <=10-day spans to minimize API calls
+    weekend = _cluster_dates_into_1day_windows([_date(2027, 1, 9), _date(2027, 1, 10)])
+    assert len(weekend) == 1
+    weekly_6 = _cluster_dates_into_1day_windows(
+        [
+            _date(2026, 11, 15),
+            _date(2026, 11, 22),
+            _date(2026, 11, 29),
+            _date(2026, 12, 6),
+            _date(2026, 12, 13),
+            _date(2026, 12, 20),
+        ]
+    )
+    assert len(weekly_6) == 3  # 2 Sundays per <=10-day window
+
+    # Parse single One Call 4.0 timeline/1day node (units=metric)
+    parsed = parse_owm_daily_node(
+        _sample_onecall4_daily_node(2027, 1, 9, wind_ms=8.81, wind_deg=175, wind_gust_ms=11.0, rain_mm=9.73),
+        date_str="2027-01-09",
+        day_number=1,
+    )
+    assert parsed.date == "2027-01-09"
+    assert parsed.day_of_week == "Saturday"
+    assert parsed.temp_day_c == pytest.approx(21.6, abs=0.1)
+    assert parsed.temp_day_f == pytest.approx(70.9, abs=0.2)
+    assert parsed.temp_min_f == pytest.approx(66.2, abs=0.2)
+    assert parsed.temp_max_f == pytest.approx(71.6, abs=0.2)
+    assert parsed.wind_speed_kts == pytest.approx(17.1, abs=0.1)
+    assert parsed.wind_gust_kts == pytest.approx(21.4, abs=0.1)
+    assert parsed.wind_deg == 175
+    assert parsed.wind_cardinal == "S"
+    assert parsed.precip_mm == pytest.approx(9.73, abs=0.01)
+    assert parsed.precip_in == pytest.approx(0.38, abs=0.01)
+    assert parsed.weather_description == "moderate rain"
+
+    # Batched fetch for 2 consecutive regatta days -> 1 single API call + 24h per-date cache + ledger
+    tz = ZoneInfo("America/New_York")
+    as_of = datetime(2026, 12, 8, 16, 0, tzinfo=tz)
+    regatta_dir = tmp_path / "regattas" / "2027-viper-winter-series-1"
+    race_days = [
+        RaceDaySchedule(day_number=1, date="2027-01-09", day_of_week="Saturday"),
+        RaceDaySchedule(day_number=2, date="2027-01-10", day_of_week="Sunday"),
+    ]
+    seen_requests: list[tuple[str, dict[str, str]]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        params = dict(request.url.params)
+        seen_requests.append((request.url.path, params))
+        assert request.url.host == "api.openweathermap.org"
+        assert request.url.path == "/data/4.0/onecall/timeline/1day"
+        assert params["units"] == "metric"
+        assert params["cnt"] == "2"
+        assert params["appid"] == "secret-oc4-key-999"
+        return httpx.Response(
+            200,
+            json={
+                "lat": 27.3366,
+                "lon": -82.5309,
+                "timezone": "America/New_York",
+                "timezone_offset": -18000,
+                "data": [
+                    _sample_onecall4_daily_node(2027, 1, 9, wind_ms=8.81, wind_deg=175, rain_mm=9.73),
+                    _sample_onecall4_daily_node(
+                        2027, 1, 10, temp_day_c=20.52, temp_min_c=19.39, temp_max_c=20.79,
+                        wind_ms=6.65, wind_deg=261, rain_mm=0.12, weather_desc="light rain",
+                    ),
+                ],
+                "next": "https://api.openweathermap.org/data/4.0/onecall/timeline/1day?appid=secret-oc4-key-999",
+            },
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        provider = OpenWeatherMapOneCall4Provider(
+            api_key="secret-oc4-key-999",
+            daily_limit=900,
+            http_client=client,
+        )
+        res1 = provider.fetch_daily_regatta_weather(
+            latitude=27.336581,
+            longitude=-82.530855,
+            race_days=race_days,
+            regatta_dir=regatta_dir,
+            as_of=as_of,
+        )
+        assert res1.briefing is not None
+        assert len(res1.briefing.days) == 2
+        assert res1.api_calls_made == 1  # Both consecutive days fetched in ONE call!
+        assert res1.cache_hits == 0
+        assert res1.daily_calls_used == 1
+        assert "12.9–17.1 kt" in res1.briefing.wind_summary_kts
+        assert "66°F–72°F" in res1.briefing.temp_summary_f
+        assert "9.8 mm" in res1.briefing.precip_summary or "9.9 mm" in res1.briefing.precip_summary
+        assert len(seen_requests) == 1
+
+        # Verify cache file exists and does NOT leak appid
+        cfile = regatta_dir / "weather" / "owm_1day_2027-01-09.json"
+        assert cfile.exists()
+        assert "secret-oc4-key-999" not in cfile.read_text(encoding="utf-8")
+
+        # Verify ledger recorded daily_calls
+        ledger_data = json.loads((tmp_path / "regattas" / ".owm_usage.json").read_text(encoding="utf-8"))
+        today_entry = next(iter(ledger_data.values()))
+        assert today_entry["daily_calls"] == 1
+        assert today_entry["total_calls"] == 1
+
+        # Second call within 24h hits cache -> 0 API calls
+        res2 = provider.fetch_daily_regatta_weather(
+            latitude=27.336581,
+            longitude=-82.530855,
+            race_days=race_days,
+            regatta_dir=regatta_dir,
+            as_of=as_of + timedelta(hours=6),
+        )
+        assert res2.briefing is not None
+        assert res2.api_calls_made == 0
+        assert res2.cache_hits == 2
+        assert len(seen_requests) == 1
+
+    # 401 unauthorized stops early with clear One Call API 4.0 message & redacted key
+    unauth_calls = {"count": 0}
+
+    def unauth_handler(request: httpx.Request) -> httpx.Response:
+        unauth_calls["count"] += 1
+        return httpx.Response(401, json={"message": "Invalid API key bad-secret-key"})
+
+    with httpx.Client(transport=httpx.MockTransport(unauth_handler)) as unauth_client:
+        unauth_provider = OpenWeatherMapOneCall4Provider(
+            api_key="bad-secret-key",
+            http_client=unauth_client,
+        )
+        res_unauth = unauth_provider.fetch_daily_regatta_weather(
+            latitude=27.336581,
+            longitude=-82.530855,
+            race_days=race_days,
+            regatta_dir=tmp_path / "regattas_unauth" / "viper",
+            as_of=as_of,
+        )
+        assert res_unauth.briefing is None
+        assert unauth_calls["count"] == 1
+        assert any("One Call API 4.0" in w for w in res_unauth.warnings)
+        assert all("bad-secret-key" not in w for w in res_unauth.warnings)
+
+    # Missing API key degrades gracefully with 0 calls
+    no_key_provider = OpenWeatherMapOneCall4Provider(api_key="")
+    res_nokey = no_key_provider.fetch_daily_regatta_weather(
+        latitude=27.336581,
+        longitude=-82.530855,
+        race_days=race_days,
+        regatta_dir=tmp_path / "regattas_nokey" / "viper",
+        as_of=as_of,
+    )
+    assert res_nokey.briefing is None
+    assert res_nokey.api_calls_made == 0
+    assert any("OPENWEATHERMAP_API_KEY" in w for w in res_nokey.warnings)
+
+
+def test_pre_regatta_only_daily_weather_agent_and_renderer(tmp_path: Path):
+    tz = ZoneInfo("America/New_York")
+    # 30 days before Day 1 -> outside 48h 15-min forecast horizon, eligible for pre_regatta daily aggregation
+    as_of = datetime(2026, 12, 8, 16, 0, tzinfo=tz)
+    regatta = RegattaInput(
+        regatta_id="2027-viper-winter-series-1",
+        name="2027 Viper Winter Series 1",
+        provider="manual",
+        boat_class="Viper",
+    )
+    regatta_dir = tmp_path / "regattas" / regatta.slug
+    race_days = [
+        RaceDaySchedule(day_number=1, date="2027-01-09", day_of_week="Saturday", first_warning_time="12:00 EST"),
+        RaceDaySchedule(day_number=2, date="2027-01-10", day_of_week="Sunday", first_warning_time="10:00 EST"),
+    ]
+
+    # Stage 2 schema must remain strictly under 20,000 bytes
+    assert len(json.dumps(RegattaBriefingSynthesis.model_json_schema())) < 20000
+
+    daily_calls = {"count": 0}
+
+    def daily_handler(request: httpx.Request) -> httpx.Response:
+        if "/data/4.0/onecall/timeline/1day" in request.url.path:
+            daily_calls["count"] += 1
+            return httpx.Response(
+                200,
+                json={
+                    "lat": 27.3366,
+                    "lon": -82.5309,
+                    "timezone": "America/New_York",
+                    "timezone_offset": -18000,
+                    "data": [
+                        _sample_onecall4_daily_node(2027, 1, 9, wind_ms=8.81, wind_deg=175, rain_mm=9.73),
+                        _sample_onecall4_daily_node(
+                            2027, 1, 10, temp_day_c=20.52, temp_min_c=19.39, temp_max_c=20.79,
+                            wind_ms=6.65, wind_deg=261, rain_mm=0.12, weather_desc="light rain",
+                        ),
+                    ],
+                },
+            )
+        return httpx.Response(404)
+
+    class _PreRegattaStubGeminiModels:
+        def __init__(self, expected_phase: str) -> None:
+            self.expected_phase = expected_phase
+            self.stage1_calls = 0
+            self.declared_tool_names: list[str] = []
+
+        def generate_content(self, model, contents, config=None):
+            schema = getattr(config, "response_schema", None)
+            if schema is None:
+                self.stage1_calls += 1
+                if self.stage1_calls == 1:
+                    tools = getattr(config, "tools", None) or []
+                    for t in tools:
+                        for fd in getattr(t, "function_declarations", None) or []:
+                            self.declared_tool_names.append(fd.name)
+                    fcalls = [
+                        SimpleNamespace(name="get_regatta_overview", args={}),
+                        SimpleNamespace(name="get_event_documents", args={}),
+                        SimpleNamespace(name="resolve_venue_coordinates", args={"venue_query": "Sarasota, FL"}),
+                    ]
+                    if "get_daily_regatta_weather" in self.declared_tool_names:
+                        fcalls.append(
+                            SimpleNamespace(
+                                name="get_daily_regatta_weather",
+                                args={"latitude": 27.336581, "longitude": -82.530855},
+                            )
+                        )
+                    return SimpleNamespace(function_calls=fcalls, candidates=[], text="")
+                return SimpleNamespace(function_calls=[], candidates=[], text="Research complete.")
+
+            draft = RegattaBriefingSynthesis(
+                regatta_id=regatta.regatta_id,
+                regatta_name=regatta.name,
+                provider="manual",
+                event_url="https://www.regattanetwork.com/event/31919",
+                phase=self.expected_phase,  # type: ignore[arg-type]
+                generated_at=as_of.isoformat(),
+                target_date="2027-01-09",
+                day_number=None if self.expected_phase == "pre_regatta" else 1,
+                total_race_days=2,
+                headline="2027 Viper Winter Series 1 Briefing",
+                executive_summary="Two days of racing on Sarasota Bay.",
+                regatta_summary=RegattaSummary(
+                    regatta_name=regatta.name,
+                    start_date="2027-01-09",
+                    end_date="2027-01-10",
+                    race_days=race_days,
+                    venue=VenueLocation(
+                        venue_name="Sarasota Sailing Squadron",
+                        racing_area="Sarasota Bay",
+                        latitude=27.336581,
+                        longitude=-82.530855,
+                        coordinate_source="geocoded",
+                        timezone="America/New_York",
+                    ),
+                ),
+                weather_commentary=WeatherCommentaryDraft(
+                    headline_summary="Breezy 13–17 kt southerly-to-westerly shift with mild 66–72°F temps and Saturday rain.",
+                    tactical_notes=[
+                        "Pack foul-weather gear for Saturday's 9.7 mm moderate rain and 17 kt S breeze.",
+                        "Expect breeze to clock right to W (261°) at ~13 kt on Sunday.",
+                    ],
+                )
+                if self.expected_phase == "pre_regatta"
+                else None,
+                next_day_logistics=LogisticsChecklist(vhf_channels=["VHF Ch 72"]),
+                action_items=["Pack foul-weather gear and medium-heavy air sails"],
+            )
+            return SimpleNamespace(parsed=draft, text=draft.model_dump_json())
+
+    with httpx.Client(transport=httpx.MockTransport(daily_handler)) as http_client:
+        owm_provider = OpenWeatherMapOneCall4Provider(
+            api_key="test-oc4-key",
+            http_client=http_client,
+        )
+
+        # 1. pre_regatta -> fetches One Call 4.0 daily weather in 1 call and renders HTML & MD
+        models_pre = _PreRegattaStubGeminiModels("pre_regatta")
+        agent = MorningBriefingAgent(
+            client=SimpleNamespace(models=models_pre),
+            weather_provider=owm_provider,
+            tide_fetcher=lambda *args, **kwargs: {"available": False},
+        )
+        brief_pre = agent.generate_briefing(
+            regatta=regatta,
+            provider=_StubRegattaProvider(),
+            regatta_dir=regatta_dir,
+            request=BriefingRequest(phase="pre_regatta", target_date="2027-01-09", total_race_days=2),
+            race_days=race_days,
+            as_of=as_of,
+        )
+
+        assert "get_daily_regatta_weather" in models_pre.declared_tool_names
+        assert daily_calls["count"] == 1
+        assert brief_pre.weather_briefing is None
+        assert brief_pre.daily_weather is not None
+        assert len(brief_pre.daily_weather.days) == 2
+        assert "Breezy 13–17 kt" in brief_pre.daily_weather.headline_summary
+        assert len(brief_pre.daily_weather.tactical_notes) == 2
+        assert "12.9–17.1 kt" in brief_pre.daily_weather.wind_summary_kts
+
+        html_pre = render_briefing_html(brief_pre, stem="pre_regatta")
+        assert 'id="daily-weather-outlook"' in html_pre
+        assert "Regatta Daily Weather Outlook" in html_pre
+        assert "OWM One Call 4.0" in html_pre
+        assert "Regatta Weather Outlook (2 Race Days)" in html_pre
+        assert "2027-01-09" in html_pre
+        assert "2027-01-10" in html_pre
+        assert "17.1 kt" in html_pre
+        assert "175&deg; S" in html_pre
+        assert "9.7 mm" in html_pre
+
+        md_pre = render_briefing_markdown(brief_pre)
+        assert "## Regatta Daily Weather Outlook (2 Race Days)" in md_pre
+        assert "### Daily Aggregation Weather Data (OpenWeatherMap One Call API 4.0)" in md_pre
+        assert "17.1 kt" in md_pre
+        assert "175° S" in md_pre
+        assert "9.7 mm (0.38 in)" in md_pre
+
+        # 2. pre_day and end_of_day -> NEVER expose or fetch daily regatta weather
+        for non_pre_phase in ("pre_day", "end_of_day"):
+            daily_calls["count"] = 0
+            models_other = _PreRegattaStubGeminiModels(non_pre_phase)
+            agent_other = MorningBriefingAgent(
+                client=SimpleNamespace(models=models_other),
+                weather_provider=owm_provider,
+                tide_fetcher=lambda *args, **kwargs: {"available": False},
+            )
+            brief_other = agent_other.generate_briefing(
+                regatta=regatta,
+                provider=_StubRegattaProvider(),
+                regatta_dir=regatta_dir,
+                request=BriefingRequest(
+                    phase=non_pre_phase,  # type: ignore[arg-type]
+                    target_date="2027-01-09",
+                    day_number=1,
+                    total_race_days=2,
+                ),
+                race_days=race_days,
+                as_of=as_of,
+            )
+            assert "get_daily_regatta_weather" not in models_other.declared_tool_names
+            assert daily_calls["count"] == 0
+            assert brief_other.daily_weather is None
+
+            # Even if daily_weather is manually present on a non-pre_regatta object, renderer suppresses it
+            brief_forced = brief_other.model_copy(update={"daily_weather": brief_pre.daily_weather})
+            assert 'id="daily-weather-outlook"' not in render_briefing_html(
+                brief_forced, stem=f"day_01_{non_pre_phase}"
+            )
+            assert "Regatta Daily Weather Outlook" not in render_briefing_markdown(brief_forced)
 

@@ -40,6 +40,9 @@ def parse_yachtscoring_scratch_sheet_html(
         )
 
     for table in tables:
+        # Skip outer layout/wrapper tables (e.g., RegattaNetwork nested presentation tables)
+        if table.find("table") is not None:
+            continue
         rows = table.find_all("tr")
         if not rows:
             continue
@@ -59,21 +62,30 @@ def parse_yachtscoring_scratch_sheet_html(
                     )
             continue
 
-        # Scratch sheet entries table (contains Yacht Name / Boat Name header)
-        if any(kw in first_row_text for kw in ("yacht name", "boat name", "sail number")):
+        # Scratch sheet / registration entries table (YachtScoring, RegattaNetwork, or generic club HTML)
+        is_entries_table = any(
+            kw in first_row_text
+            for kw in ("yacht name", "boat name", "sail number", "bow/sail", "sail#")
+        ) or (
+            ("skipper" in first_row_text or "owner" in first_row_text)
+            and any(kw in first_row_text for kw in ("class", "division", "fleet", "club", "sail", "hometown"))
+        )
+        if is_entries_table:
             headers = [c.get_text(" ", strip=True).lower() for c in rows[0].find_all(["th", "td"])]
             col_map: dict[str, int] = {}
             for idx, h in enumerate(headers):
-                if "sail" in h:
-                    col_map["sail_number"] = idx
+                if "sail" in h or "bow" in h:
+                    col_map.setdefault("sail_number", idx)
                 elif "yacht name" in h or "boat name" in h:
                     col_map["boat_name"] = idx
-                elif "owner" in h or "skipper" in h:
+                elif "owner" in h or "skipper" in h or "helm" in h:
                     col_map["owner_skipper"] = idx
                 elif "club" in h:
                     col_map["yacht_club"] = idx
                 elif "home" in h or "port" in h or "hometown" in h:
                     col_map["home_port"] = idx
+                elif h in ("class", "division", "fleet") or "class" in h or "division" in h:
+                    col_map["division"] = idx
                 elif "type" in h or "make" in h:
                     col_map["boat_type"] = idx
                 elif "length" in h or "loa" in h:
@@ -106,28 +118,29 @@ def parse_yachtscoring_scratch_sheet_html(
                         div_entries.setdefault(current_div, [])
                     continue
 
-                if current_div is None:
-                    current_div = "All Entries"
-                    div_entries.setdefault(current_div, [])
-
                 def _get(field: str) -> str:
                     i = col_map.get(field)
                     return cells[i].strip() if (i is not None and i < len(cells)) else ""
 
+                row_div = _get("division")
+                effective_div = row_div or current_div or "All Entries"
+                div_entries.setdefault(effective_div, [])
+
                 boat_name = _get("boat_name")
-                sail_no = _get("sail_number")
+                raw_sail = _get("sail_number")
+                sail_no = re.sub(r"\s+", " ", raw_sail.strip(" -\u00a0")).strip()
                 skipper = _get("owner_skipper")
                 if not (boat_name or sail_no or skipper):
                     continue
 
-                div_entries[current_div].append(
+                div_entries[effective_div].append(
                     BoatEntry(
                         sail_number=sail_no,
                         boat_name=boat_name,
                         owner_skipper=skipper,
                         yacht_club=_get("yacht_club"),
                         home_port=_get("home_port"),
-                        boat_type=_get("boat_type"),
+                        boat_type=_get("boat_type") or row_div,
                         length=_get("length"),
                         rating=_get("rating"),
                     )
@@ -230,6 +243,14 @@ def filter_fleet_entries_for_briefing(
             d for d in divisions
             if needle_raw in d.division.lower() or needle_norm in _normalize_class_key(d.division)
         ]
+        if not matched and needle_norm:
+            # Allow a more specific class focus (e.g., "Viper 640") to match a shorter fleet label (e.g., "Viper")
+            matched = [
+                d for d in divisions
+                if (div_norm := _normalize_class_key(d.division))
+                and len(div_norm) >= 3
+                and div_norm in needle_norm
+            ]
         if matched:
             divisions = matched
         else:

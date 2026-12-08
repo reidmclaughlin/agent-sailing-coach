@@ -55,6 +55,7 @@ from src.render.briefing_renderer import (
     write_master_hub,
 )
 from src.tools.coordinates import (
+    _build_geocode_fallback_queries,
     extract_coordinates_from_text,
     geocode_venue,
     parse_ddm_to_decimal,
@@ -156,6 +157,136 @@ def test_geocode_venue_with_mock_http_and_cache(tmp_path: Path):
         v2 = geocode_venue("Annapolis Yacht Club, Annapolis, MD", cache_path=cache_path, http_client=client)
         assert v2.latitude == v1.latitude
         assert calls["count"] == 1
+
+
+def test_geocode_venue_progressive_fallback_and_offline_cache(tmp_path: Path):
+    verbose_query = (
+        "Sarasota Sailing Squadron, City of Sarasota, Sarasota County, Florida, 34236, United States"
+    )
+    candidates = _build_geocode_fallback_queries(verbose_query, allow_broad_fallback=True)
+    assert candidates == [
+        verbose_query,
+        "Sarasota Sailing Squadron, Sarasota, Florida",
+        "Sarasota Sailing Squadron, Florida",
+        "Sarasota, Florida",
+    ]
+    # Narrow landmark mode must NOT drop the leading POI name to city/state
+    narrow_candidates = _build_geocode_fallback_queries(verbose_query, allow_broad_fallback=False)
+    assert "Sarasota, Florida" not in narrow_candidates
+    assert narrow_candidates[-1] == "Sarasota Sailing Squadron, Florida"
+
+    # Never collapse a 2-part city/state query down to a bare state
+    assert _build_geocode_fallback_queries("Sarasota, Florida", allow_broad_fallback=True) == [
+        "Sarasota, Florida"
+    ]
+
+    # Street-address preservation
+    addr_candidates = _build_geocode_fallback_queries(
+        "Sarasota Sailing Squadron, 1717 Ken Thompson Pkwy, Sarasota, FL 34236",
+        allow_broad_fallback=True,
+    )
+    assert "1717 Ken Thompson Pkwy, Sarasota, FL" in addr_candidates
+    assert "Sarasota, FL" in addr_candidates
+
+    # Mock Nominatim returning [] for verbose/POI queries and a hit on "Sarasota, Florida"
+    seen_queries: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        q = request.url.params.get("q", "")
+        seen_queries.append(q)
+        if q == "Sarasota, Florida":
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "lat": "27.336581",
+                        "lon": "-82.530855",
+                        "display_name": "Sarasota, Sarasota County, Florida, United States",
+                    }
+                ],
+            )
+        return httpx.Response(200, json=[])
+
+    cache_path = tmp_path / ".geocode_cache.json"
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        # Strict landmark mode must remain unresolved instead of snapping to city center
+        strict = geocode_venue(
+            verbose_query,
+            cache_path=cache_path,
+            http_client=client,
+            allow_broad_fallback=False,
+        )
+        assert strict.coordinate_source == "unresolved"
+
+        # Default venue mode falls back to "Sarasota, Florida" and caches both keys
+        seen_queries.clear()
+        v1 = geocode_venue(verbose_query, cache_path=cache_path, http_client=client)
+        assert v1.coordinate_source == "geocoded"
+        assert v1.latitude == pytest.approx(27.336581, abs=1e-6)
+        assert v1.longitude == pytest.approx(-82.530855, abs=1e-6)
+        assert seen_queries[-1] == "Sarasota, Florida"
+
+        # Second call with the exact same verbose query hits cache immediately (0 HTTP calls)
+        seen_queries.clear()
+        v2 = geocode_venue(verbose_query, cache_path=cache_path, http_client=client)
+        assert v2.latitude == v1.latitude
+        assert seen_queries == []
+
+    # Offline fallback: if HTTP fails on a new verbose query, still resolve from cached "sarasota, florida"
+    offline_calls = {"count": 0}
+
+    def offline_handler(request: httpx.Request) -> httpx.Response:
+        offline_calls["count"] += 1
+        raise httpx.ConnectError("offline")
+
+    new_verbose = "Another Club, City of Sarasota, Sarasota County, Florida, 34236, United States"
+    with httpx.Client(transport=httpx.MockTransport(offline_handler)) as offline_client:
+        v_offline = geocode_venue(new_verbose, cache_path=cache_path, http_client=offline_client)
+        assert v_offline.coordinate_source == "geocoded"
+        assert v_offline.latitude == pytest.approx(27.336581, abs=1e-6)
+        # Only 1 failed HTTP attempt before falling back to local cache
+        assert offline_calls["count"] == 1
+        # Must NOT cache under the unverified verbose key after a transport error
+        saved_cache = json.loads(cache_path.read_text(encoding="utf-8"))
+        assert new_verbose.lower() not in saved_cache
+
+
+def test_resolve_venue_coordinates_clears_stale_failure_warnings(tmp_path: Path, monkeypatch):
+    from src.agent.briefing_agent import BriefingToolContext
+
+    regatta = RegattaInput(
+        regatta_id="2027-viper-winter-series-1",
+        name="2027 Viper Winter Series 1",
+        provider="manual",
+    )
+    regatta_dir = tmp_path / "2027-viper-winter-series-1"
+    regatta_dir.mkdir()
+    ctx = BriefingToolContext(
+        regatta=regatta,
+        provider=get_provider("manual"),
+        regatta_dir=regatta_dir,
+        progress=ProgressReporter(quiet=True),
+    )
+
+    def fake_geocode(query: str, cache_path=None, http_client=None, **kwargs):
+        if "Unknown" in query:
+            return VenueLocation(venue_name=query, city_region=query, coordinate_source="unresolved")
+        return VenueLocation(
+            venue_name=query,
+            city_region="Sarasota, Sarasota County, Florida, United States",
+            latitude=27.336581,
+            longitude=-82.530855,
+            coordinate_source="geocoded",
+        )
+
+    monkeypatch.setattr("src.agent.briefing_agent.geocode_venue", fake_geocode)
+
+    ctx.resolve_venue_coordinates("Unknown Yacht Club")
+    assert any("Could not resolve decimal coordinates" in w for w in ctx.warnings)
+
+    ctx.resolve_venue_coordinates("Sarasota, Florida")
+    assert ctx._resolved_coords == (27.336581, -82.530855)
+    assert not any("Could not resolve decimal coordinates" in w for w in ctx.warnings)
 
 
 def test_parse_race_extract_markdown_and_filtering(tmp_path: Path):

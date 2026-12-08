@@ -232,7 +232,8 @@
           <a href="../../index.html">Master Regatta Hub</a>
         </div>
         <div>
-          <a href="{{ briefing.regatta_summary.official_notice_board_url or briefing.event_url }}" target="_blank" rel="noopener">Official Notice Board</a>
+          {% set nb_url = notice_board_url(briefing) %}
+          {% if nb_url %}<a href="{{ nb_url }}" target="_blank" rel="noopener">Official Notice Board</a>{% endif %}
         </div>
       </div>
 

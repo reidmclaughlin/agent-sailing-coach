@@ -334,6 +334,75 @@ class WeatherBriefing(BaseModel):
     )
 
 
+class DailyAggregationDay(BaseModel):
+    """Daily aggregated weather data for a single scheduled regatta day (OWM One Call API 4.0 timeline/1day)."""
+
+    day_number: int | None = Field(default=None, description="Scheduled race day number (1-based).")
+    date: str = Field(description="Scheduled race date in ISO format (YYYY-MM-DD).")
+    day_of_week: str = Field(default="", description="Day of week (e.g., Saturday).")
+
+    # Temperature (°F and °C)
+    temp_min_f: float | None = Field(default=None, description="Daily minimum temperature (°F).")
+    temp_max_f: float | None = Field(default=None, description="Daily maximum temperature (°F).")
+    temp_day_f: float | None = Field(default=None, description="Daytime temperature (°F).")
+    temp_morn_f: float | None = Field(default=None, description="Morning temperature (°F).")
+    temp_eve_f: float | None = Field(default=None, description="Evening temperature (°F).")
+    temp_night_f: float | None = Field(default=None, description="Nighttime temperature (°F).")
+    temp_min_c: float | None = Field(default=None, description="Daily minimum temperature (°C).")
+    temp_max_c: float | None = Field(default=None, description="Daily maximum temperature (°C).")
+    temp_day_c: float | None = Field(default=None, description="Daytime temperature (°C).")
+    feels_like_day_f: float | None = Field(default=None, description="Daytime feels-like temperature (°F).")
+
+    # Wind (knots and compass direction)
+    wind_speed_kts: float | None = Field(default=None, description="Daily wind speed (kt).")
+    wind_gust_kts: float | None = Field(default=None, description="Daily wind gust speed (kt), if reported.")
+    wind_deg: int | None = Field(default=None, description="Wind direction in degrees (0-359, FROM).")
+    wind_cardinal: str = Field(default="", description="16-point compass wind direction (e.g., S, W, NW).")
+
+    # Precipitation (mm, inches, and probability %)
+    precip_mm: float = Field(default=0.0, description="Total daily precipitation (rain + snow) in mm.")
+    precip_in: float = Field(default=0.0, description="Total daily precipitation (rain + snow) in inches.")
+    rain_mm: float | None = Field(default=None, description="Daily rain volume in mm, if reported.")
+    snow_mm: float | None = Field(default=None, description="Daily snow volume in mm, if reported.")
+    precip_prob_pct: int | None = Field(default=None, description="Probability of precipitation (0-100%), if reported.")
+
+    # Supporting daily weather descriptors
+    weather_main: str = Field(default="", description="Short weather group (e.g., Clear, Clouds, Rain).")
+    weather_description: str = Field(default="", description="Detailed weather condition (e.g., moderate rain).")
+    clouds_pct: int | None = Field(default=None, description="Cloud cover (%).")
+    humidity_pct: int | None = Field(default=None, description="Relative humidity (%).")
+    pressure_hpa: int | None = Field(default=None, description="Sea-level atmospheric pressure (hPa).")
+
+
+class DailyWeatherBriefing(BaseModel):
+    """Daily aggregated weather outlook for scheduled regatta days (pre_regatta only, OWM One Call 4.0)."""
+
+    provider: str = Field(
+        default="openweathermap_onecall_4.0_daily",
+        description="Weather data provider identifier.",
+    )
+    fetched_at: str = Field(default="", description="ISO-8601 timestamp when daily aggregation data was fetched.")
+    latitude: float | None = Field(default=None, description="Signed decimal latitude queried.")
+    longitude: float | None = Field(default=None, description="Signed decimal longitude queried.")
+    timezone: str = Field(default="America/New_York", description="IANA timezone identifier.")
+    headline_summary: str = Field(
+        default="",
+        description="2-3 sentence pre-regatta weather outlook summarizing wind, temperature, and precipitation.",
+    )
+    tactical_notes: list[str] = Field(
+        default_factory=list,
+        description="Pre-regatta preparation notes driven by daily temperature, precipitation, and wind data.",
+    )
+    temp_summary_f: str = Field(default="", description="Deterministic temperature range across regatta days.")
+    wind_summary_kts: str = Field(default="", description="Deterministic wind speed summary across regatta days.")
+    precip_summary: str = Field(default="", description="Deterministic precipitation summary across regatta days.")
+    days: list[DailyAggregationDay] = Field(
+        default_factory=list,
+        description="Per-race-day daily aggregated weather data.",
+    )
+    availability_note: str = Field(default="", description="Explicit cache/availability metadata note.")
+
+
 class NOAAStationInfo(BaseModel):
     """Metadata for a selected NOAA CO-OPS tide, current prediction, or live PORTS station."""
 
@@ -907,6 +976,13 @@ class RegattaBriefing(BaseModel):
         default=None,
         description="Pre-race or next-day lookahead 15-minute sailing weather forecast, tactical notes, and active alerts.",
     )
+    daily_weather: DailyWeatherBriefing | None = Field(
+        default=None,
+        description=(
+            "Daily aggregated weather data (temperature, precipitation, wind) for scheduled "
+            "regatta days from One Call API 4.0 timeline/1day (pre_regatta briefings only)."
+        ),
+    )
     tidal_current_briefing: TidalCurrentBriefing | None = Field(
         default=None,
         description="NOAA CO-OPS tides, current turns/hourly curve, live PORTS nowcast, and 4-section tactical brief.",
@@ -1088,6 +1164,7 @@ class RegattaBriefingSynthesis(BaseModel):
             previous_day_summary=self.previous_day_summary,
             course_info=course_info,
             weather_briefing=None,
+            daily_weather=None,
             tidal_current_briefing=None,
             boat_setup_briefing=None,
             strategic_considerations=strategic_considerations,

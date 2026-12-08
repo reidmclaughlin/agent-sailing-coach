@@ -26,6 +26,7 @@ from src.models.briefing import (
     CoordinateMatch,
     CourseDiagramRef,
     CourseInfo,
+    DailyWeatherBriefing,
     LogisticsChecklist,
     PlanExecutionReview,
     ProcessGoalCheck,
@@ -84,7 +85,8 @@ _PHASE_GUIDANCE: dict[BriefingPhase, str] = {
         "before Day 1 (safety/PFD/crew requirements, sail/pole restrictions, VHF channels, check-in, shore signals, "
         "starting/finishing lines, docking/lunch/social logistics, and penalty/protest procedures).\n"
         "- Provide a clear pre-regatta preparation checklist in action_items.\n"
-        "- Call get_regatta_overview, get_event_documents, get_fleet_entries, get_course_diagrams, and resolve_venue_coordinates."
+        "- Call get_regatta_overview, get_event_documents, get_fleet_entries, get_course_diagrams, "
+        "resolve_venue_coordinates, and get_daily_regatta_weather."
     ),
     "pre_day": (
         "PHASE: MORNING / PRE-DAY BRIEFING (planning logistics and race strategy for the upcoming race day).\n"
@@ -150,7 +152,7 @@ def _resolve_tidal_target(
     Unlike OpenWeatherMap's 48-hour forecast cap, NOAA harmonic tide/current predictions
     work for any scheduled race date:
     - pre_day: target race day
-    - pre_regatta: Day 1 if scheduled
+    - pre_regatta: omitted (no Tactical Tide & Current Brief on pre_regatta briefings)
     - end_of_day: next scheduled race day (lookahead), if one exists
     """
     ordered = sorted([rd for rd in race_days if rd.date], key=lambda r: (r.date, r.day_number))
@@ -174,11 +176,7 @@ def _resolve_tidal_target(
         )
 
     if request.phase == "pre_regatta":
-        day1 = ordered[0] if ordered else None
-        return (
-            (day1.date if day1 else None) or request.target_date,
-            day1.first_warning_time if day1 else None,
-        )
+        return None, None
 
     # end_of_day: look ahead to next scheduled race day, if any
     if request.day_number is not None:
@@ -658,6 +656,7 @@ def _build_tool_declarations(
     include_results: bool = True,
     include_fleet_entries: bool = True,
     include_weather: bool = False,
+    include_daily_weather: bool = False,
     include_tides: bool = False,
     include_course_diagrams: bool = True,
     include_feedback: bool = False,
@@ -706,7 +705,10 @@ def _build_tool_declarations(
                 "properties": {
                     "venue_query": {
                         "type": "string",
-                        "description": "Venue and city/state query (e.g., 'Annapolis Yacht Club, Annapolis, Maryland, USA').",
+                        "description": (
+                            "Concise venue and city/state query (e.g., 'Annapolis Yacht Club, Annapolis, MD' or "
+                            "'Sarasota Sailing Squadron, Sarasota, FL'). Avoid county names, 'City of ...' prefixes, or ZIP codes."
+                        ),
                     }
                 },
                 "required": ["venue_query"],
@@ -761,6 +763,41 @@ def _build_tool_declarations(
                         "first_warning_time": {
                             "type": "string",
                             "description": "Scheduled first warning time in local time (e.g., '12:00 EST'), if known.",
+                        },
+                    },
+                    "required": ["latitude", "longitude"],
+                },
+            )
+        )
+    if include_daily_weather:
+        declarations.append(
+            types.FunctionDeclaration(
+                name="get_daily_regatta_weather",
+                description=(
+                    "Fetch OpenWeatherMap One Call API 4.0 daily aggregation weather data (timeline/1day: "
+                    "daily temperature min/max/day, precipitation volume/probability, and wind speed/direction/gusts) "
+                    "for all scheduled days of the regatta (up to 1.5 years ahead). Available ONLY for pre_regatta "
+                    "briefings. Call resolve_venue_coordinates first so you can pass exact signed decimal lat/lon."
+                ),
+                parameters_json_schema={
+                    "type": "object",
+                    "properties": {
+                        "latitude": {
+                            "type": "number",
+                            "description": "Signed decimal latitude of the racing venue (e.g., 27.33658).",
+                        },
+                        "longitude": {
+                            "type": "number",
+                            "description": "Signed decimal longitude of the racing venue (e.g., -82.53086).",
+                        },
+                        "dates": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "description": "Optional list of ISO race dates (YYYY-MM-DD); defaults to the regatta's scheduled race days.",
+                        },
+                        "timezone": {
+                            "type": "string",
+                            "description": "IANA timezone name (e.g., 'America/New_York').",
                         },
                     },
                     "required": ["latitude", "longitude"],
@@ -911,6 +948,7 @@ class BriefingToolContext:
         max_races_cap: int | None = None,
         weather_provider: WeatherProvider | None = None,
         weather_target: WeatherTargetWindow | None = None,
+        race_days: list[RaceDaySchedule] | None = None,
         tide_fetcher: Callable[..., dict[str, Any]] | None = None,
         tidal_target_date: str | None = None,
         tidal_first_warning: str | None = None,
@@ -934,6 +972,7 @@ class BriefingToolContext:
         self.max_races_cap = max_races_cap
         self.weather_provider = weather_provider
         self.weather_target = weather_target
+        self.race_days: list[RaceDaySchedule] = list(race_days or [])
         self.tide_fetcher = tide_fetcher or fetch_noaa_tidal_current_brief
         self.tidal_target_date = tidal_target_date
         self.tidal_first_warning = tidal_first_warning
@@ -955,6 +994,8 @@ class BriefingToolContext:
         self._course_diagrams: list[CourseDiagramRef] = []
         self._weather_briefing: WeatherBriefing | None = None
         self._weather_attempted = False
+        self._daily_weather: DailyWeatherBriefing | None = None
+        self._daily_weather_attempted = False
         self._weather_unavailable_reason: str = (
             weather_target.skip_reason
             if weather_target is not None and not weather_target.eligible and weather_target.skip_reason
@@ -1213,6 +1254,10 @@ class BriefingToolContext:
             # Keep a clean short query/city string rather than Nominatim's full street/county/ZIP display_name
             self._resolved_venue_city = venue_query.strip() or venue.city_region
             self._add_source(f"OpenStreetMap Nominatim geocode: {venue_query}")
+            # Clear any earlier failed geocode warnings once coordinates are successfully resolved
+            self.warnings = [
+                w for w in self.warnings if not w.startswith("Could not resolve decimal coordinates for venue ")
+            ]
         else:
             self._add_warning(
                 f"Could not resolve decimal coordinates for venue '{venue_query}' (geocoder unavailable or no match)."
@@ -1228,10 +1273,15 @@ class BriefingToolContext:
         first_warning_time: str | None = None,
     ) -> dict[str, Any]:
         self._weather_attempted = True
-        if self.weather_provider is None:
+        if self.weather_provider is None or (
+            self.weather_target is not None and not self.weather_target.eligible
+        ):
             return {
                 "available": False,
-                "warnings": ["No weather provider configured."],
+                "warnings": [
+                    self._weather_unavailable_reason
+                    or "No weather forecast provider eligible for this briefing."
+                ],
             }
 
         eff_target_date = target_date or (self.weather_target.target_date if self.weather_target else None)
@@ -1302,6 +1352,90 @@ class BriefingToolContext:
             "warnings": fetch_res.warnings,
         }
 
+    def get_daily_regatta_weather(
+        self,
+        latitude: float | None = None,
+        longitude: float | None = None,
+        dates: list[str] | None = None,
+        timezone: str | None = None,
+    ) -> dict[str, Any]:
+        self._daily_weather_attempted = True
+        if self.phase != "pre_regatta":
+            return {
+                "available": False,
+                "warnings": ["Daily aggregation regatta weather is only available for pre_regatta briefings."],
+            }
+        if self.weather_provider is None:
+            return {
+                "available": False,
+                "warnings": ["No weather provider configured."],
+            }
+
+        if latitude is None or longitude is None:
+            if self._resolved_coords is not None:
+                latitude, longitude = self._resolved_coords
+            elif self._doc_coordinates:
+                latitude, longitude = (
+                    self._doc_coordinates[0].latitude,
+                    self._doc_coordinates[0].longitude,
+                )
+
+        target_race_days: list[RaceDaySchedule] = [rd for rd in self.race_days if rd.date]
+        if not target_race_days and dates:
+            target_race_days = [
+                RaceDaySchedule(day_number=idx, date=str(d).strip()[:10])
+                for idx, d in enumerate(dates, start=1)
+                if str(d).strip()
+            ]
+        elif not target_race_days and self.target_date:
+            target_race_days = [RaceDaySchedule(day_number=1, date=self.target_date)]
+
+        if latitude is None or longitude is None or not target_race_days:
+            msg = "Cannot fetch daily regatta weather without resolved decimal coordinates and scheduled race dates."
+            self._add_warning(msg)
+            return {"available": False, "warnings": [msg]}
+
+        eff_tz = timezone or "America/New_York"
+        with self.progress.status(
+            f"Tool get_daily_regatta_weather ({len(target_race_days)} day(s) @ {latitude:.4f}, {longitude:.4f})..."
+        ):
+            fetch_res = self.weather_provider.fetch_daily_regatta_weather(
+                latitude=float(latitude),
+                longitude=float(longitude),
+                race_days=target_race_days,
+                timezone_name=str(eff_tz),
+                regatta_dir=self.regatta_dir,
+                refresh=self.refresh,
+                as_of=self.as_of,
+            )
+
+        for w in fetch_res.warnings:
+            self._add_warning(w)
+
+        if fetch_res.briefing is None:
+            return {
+                "available": False,
+                "cache_hits": fetch_res.cache_hits,
+                "api_calls_made": fetch_res.api_calls_made,
+                "daily_calls_used": fetch_res.daily_calls_used,
+                "daily_calls_limit": fetch_res.daily_calls_limit,
+                "warnings": fetch_res.warnings,
+            }
+
+        self._daily_weather = fetch_res.briefing
+        self._add_source(
+            f"OpenWeatherMap One Call API 4.0 (timeline/1day daily aggregation, {len(fetch_res.briefing.days)} race day(s))"
+        )
+        return {
+            "available": True,
+            "cache_hits": fetch_res.cache_hits,
+            "api_calls_made": fetch_res.api_calls_made,
+            "daily_calls_used": fetch_res.daily_calls_used,
+            "daily_calls_limit": fetch_res.daily_calls_limit,
+            "daily_weather": fetch_res.briefing.model_dump(),
+            "warnings": fetch_res.warnings,
+        }
+
     def get_tidal_current_brief(
         self,
         lat: float | None = None,
@@ -1311,6 +1445,11 @@ class BriefingToolContext:
         window_end: str | None = None,
     ) -> dict[str, Any]:
         self._tides_attempted = True
+        if self.phase == "pre_regatta":
+            return {
+                "available": False,
+                "warnings": ["Tactical Tide & Current Brief is omitted on pre_regatta briefings."],
+            }
         if lat is None or lon is None:
             if self._resolved_coords is not None:
                 lat, lon = self._resolved_coords
@@ -1592,6 +1731,18 @@ class BriefingToolContext:
                 f"{steps_n} {step_lbl} step(s), {alerts_n} alert(s) "
                 f"({cache_str}{calls} call(s){quota_str}, {duration_s:.1f}s)"
             )
+        if name == "get_daily_regatta_weather":
+            if not output.get("available"):
+                return f"unavailable ({output.get('api_calls_made', 0)} call(s), {duration_s:.1f}s)"
+            dw = output.get("daily_weather") or {}
+            days_n = len(dw.get("days") or [])
+            calls = output.get("api_calls_made", 0)
+            hits = output.get("cache_hits", 0)
+            used = output.get("daily_calls_used")
+            limit = output.get("daily_calls_limit")
+            quota_str = f", daily {used}/{limit}" if used is not None and limit is not None else ""
+            cache_str = f"{hits} cached, " if hits else ""
+            return f"{days_n} race day(s) ({cache_str}{calls} call(s){quota_str}, {duration_s:.1f}s)"
         if name == "get_tidal_current_brief":
             if output.get("available") is False:
                 return f"unavailable ({duration_s:.1f}s)"
@@ -1649,6 +1800,13 @@ class BriefingToolContext:
                 timezone=safe_args.get("timezone"),
                 first_warning_time=safe_args.get("first_warning_time"),
             )
+        elif name == "get_daily_regatta_weather":
+            output = self.get_daily_regatta_weather(
+                latitude=safe_args.get("latitude"),
+                longitude=safe_args.get("longitude"),
+                dates=safe_args.get("dates"),
+                timezone=safe_args.get("timezone"),
+            )
         elif name == "get_tidal_current_brief":
             output = self.get_tidal_current_brief(
                 lat=safe_args.get("lat"),
@@ -1689,6 +1847,7 @@ class MorningBriefingAgent:
         boats_dir: Path | None = None,
     ) -> None:
         self.model = model or os.environ.get("GEMINI_MODEL") or DEFAULT_GEMINI_MODEL
+        self._custom_weather_provider = weather_provider is not None
         self.weather_provider = weather_provider or get_weather_provider("openweathermap")
         self._custom_tide_fetcher = tide_fetcher is not None
         self.tide_fetcher = tide_fetcher or fetch_noaa_tidal_current_brief
@@ -1955,8 +2114,9 @@ class MorningBriefingAgent:
             allow_results=allow_results,
             results_through_day=cutoff_day if allow_results else 0,
             max_races_cap=max_races_cap if allow_results else 0,
-            weather_provider=self.weather_provider if weather_target.eligible else None,
+            weather_provider=self.weather_provider if (weather_target.eligible or request.phase == "pre_regatta") else None,
             weather_target=weather_target,
+            race_days=race_days,
             tide_fetcher=self.tide_fetcher,
             tidal_target_date=tidal_target_date,
             tidal_first_warning=tidal_first_warning,
@@ -1982,6 +2142,7 @@ class MorningBriefingAgent:
             include_results=allow_results,
             include_fleet_entries=(request.phase == "pre_regatta" or (request.phase == "pre_day" and not allow_results)),
             include_weather=weather_target.eligible,
+            include_daily_weather=(request.phase == "pre_regatta"),
             include_tides=bool(tidal_target_date),
             include_course_diagrams=(request.phase != "end_of_day"),
             include_feedback=allow_results,
@@ -1999,6 +2160,16 @@ class MorningBriefingAgent:
                 f"and first_warning_time=\"{weather_target.first_warning_time or ''}\".\n"
                 "- Note wind speed/gust trends in knots, wind direction shifts (right/left trend), temperature, "
                 "visibility, general conditions, and any active official weather alerts."
+            )
+        if request.phase == "pre_regatta":
+            weather_stage1_directive += (
+                "\n\nDAILY AGGREGATION REGATTA WEATHER REQUIREMENT (PRE-REGATTA ONLY):\n"
+                "- After calling resolve_venue_coordinates, call get_daily_regatta_weather with the resolved decimal "
+                "latitude/longitude to retrieve OpenWeatherMap One Call API 4.0 daily aggregation data (timeline/1day: "
+                "temperature min/max/day, precipitation volume/probability, and wind speed/direction/gusts) for every "
+                "scheduled day of the regatta.\n"
+                "- Note expected wind speed/direction in knots, daily low/high temperatures (°F), and precipitation "
+                "amounts so racers can prepare sails, rig setup, and clothing/foul-weather gear."
             )
 
         tidal_stage1_directive = ""
@@ -2208,6 +2379,31 @@ class MorningBriefingAgent:
                     {"tool": "get_weather_forecast", "args": w_args, "output": ctx.dispatch("get_weather_forecast", w_args)}
                 )
 
+        # Safety net: on pre_regatta, ensure daily aggregation weather runs once when coordinates exist
+        if (
+            request.phase == "pre_regatta"
+            and not ctx._daily_weather_attempted
+            and (self._custom_weather_provider or isinstance(self.client, genai.Client))
+        ):
+            fallback_coords = ctx._resolved_coords or (
+                (ctx._doc_coordinates[0].latitude, ctx._doc_coordinates[0].longitude)
+                if ctx._doc_coordinates
+                else None
+            )
+            if fallback_coords is not None:
+                dw_args: dict[str, Any] = {
+                    "latitude": fallback_coords[0],
+                    "longitude": fallback_coords[1],
+                    "timezone": "America/New_York",
+                }
+                tool_results_transcript.append(
+                    {
+                        "tool": "get_daily_regatta_weather",
+                        "args": dw_args,
+                        "output": ctx.dispatch("get_daily_regatta_weather", dw_args),
+                    }
+                )
+
         # Safety net: if tides are eligible and coordinates were resolved, ensure NOAA tide/current tool runs once
         if (
             tidal_target_date
@@ -2267,6 +2463,15 @@ class MorningBriefingAgent:
                 "persistent/oscillating shift cues, visibility/squall watch, and crew gear). "
                 "Also fold key weather-driven preparation items into `action_items` (and `next_day_preview` for end_of_day). "
                 f"(Authoritative {w_res_lbl} telemetry and official alerts are attached deterministically in Python.)\n"
+            )
+        elif request.phase == "pre_regatta" and ctx._daily_weather is not None:
+            stage2_weather_clause = (
+                "- DAILY REGATTA WEATHER OUTLOOK RULE (pre_regatta): Populate `weather_commentary.headline_summary` "
+                "(2-3 crisp sentences summarizing daily wind speed/direction in knots, low/high temperatures in °F, "
+                "and precipitation volume/risk across the scheduled race days) and `weather_commentary.tactical_notes` "
+                "(3-5 practical pre-regatta prep bullets covering expected sail inventory/rig prep, clothing/foul-weather "
+                "gear, and day-to-day breeze shifts). Fold key weather-prep items into `action_items`. "
+                "(Authoritative daily aggregation tables from OpenWeatherMap One Call API 4.0 timeline/1day are attached deterministically in Python.)\n"
             )
         else:
             stage2_weather_clause = "- WEATHER BRIEFING RULE: No weather forecast data was fetched; set `weather_commentary` to null.\n"
@@ -2829,8 +3034,20 @@ class MorningBriefingAgent:
         else:
             briefing.weather_briefing = None
 
-        # Deterministically attach authoritative NOAA tide/current telemetry (preserving Gemini 4-section tactical brief)
-        if ctx._tidal_current_briefing is not None:
+        # Deterministically attach daily aggregation regatta weather (pre_regatta ONLY)
+        if request.phase == "pre_regatta" and ctx._daily_weather is not None:
+            merged_daily = ctx._daily_weather.model_copy(deep=True)
+            if briefing.weather_briefing is None:
+                if llm_weather_summary:
+                    merged_daily.headline_summary = llm_weather_summary
+                if llm_weather_notes:
+                    merged_daily.tactical_notes = llm_weather_notes
+            briefing.daily_weather = merged_daily
+        else:
+            briefing.daily_weather = None
+
+        # Deterministically attach authoritative NOAA tide/current telemetry (omitted on pre_regatta)
+        if request.phase != "pre_regatta" and ctx._tidal_current_briefing is not None:
             merged_tidal = ctx._tidal_current_briefing.model_copy(deep=True)
             merged_tidal.tactical_analysis = llm_tactical_tidal
             briefing.tidal_current_briefing = merged_tidal

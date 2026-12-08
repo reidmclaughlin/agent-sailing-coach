@@ -2,11 +2,11 @@
 
 A Python CLI and standalone static HTML briefing generator powered by the **Gemini API (`google-genai`)** using **Function Calling** and **Structured Outputs**.
 
-It reads target regattas from `regattas.csv`, gathers Notice of Race (NOR), Sailing Instructions (SI), Amendments, and cumulative race results via an extensible provider architecture (starting with **YachtScoring**, integrating `src/get_regatta_details.py` and `working/get-results/race_extract.py`), resolves venue coordinates to signed decimal latitude/longitude, and outputs structured **JSON**, **Markdown**, and offline-friendly **standalone HTML** briefings across every phase of a multi-day regatta:
+It reads target regattas from `regattas.csv`, ingests locally saved Notice of Race (NOR), Sailing Instructions (SI), Amendments, scratch sheets, and cumulative race results via the **`manual`** local-folder provider (zero web scraping), resolves venue coordinates to signed decimal latitude/longitude, pulls OpenWeatherMap One Call 4.0 weather and NOAA tides/currents, and outputs structured **JSON**, **Markdown**, and offline-friendly **standalone HTML** briefings across every phase of a multi-day regatta:
 
-- **Pre-Regatta (`pre_regatta`)** — Full event overview before Day 1: dates, schedule, venue & decimal lat/lon, rules, amendments, VHF channels, safety/crew requirements, shore/docking logistics, and preparation checklist.
-- **Morning / Pre-Day (`pre_day`)** — Next-day race logistics before each race day: warning signals, VHF announcement times, courses/marks, time limits, active amendments, prior standings entering the day (Day 2+), and an interactive dock-out checklist.
-- **End-of-Day (`end_of_day`)** — Post-race recap after each race day: division standings from `race_extract.py`, protest & scoring-penalty filing deadlines, hearing schedule posting times, and next-day preview.
+- **Pre-Regatta (`pre_regatta`)** — Full event overview before Day 1: dates, schedule, venue & decimal lat/lon, daily weather outlook (One Call 4.0 `timeline/1day`), entered fleet roster, rules, amendments, VHF channels, safety/crew requirements, shore/docking logistics, and preparation checklist.
+- **Morning / Pre-Day (`pre_day`)** — Next-day race logistics before each race day: 15-minute weather forecast, NOAA tides & currents, warning signals, VHF announcement times, courses/marks, time limits, active amendments, prior standings entering the day (Day 2+), written race plan, and an interactive dock-out checklist.
+- **End-of-Day (`end_of_day`)** — Post-race recap after each race day: division standings from your saved results files, plan execution review & Vakaros telemetry (for boat-specific briefings), protest & scoring-penalty filing deadlines, hearing schedule posting times, and next-day preview.
 
 ---
 
@@ -21,7 +21,6 @@ It reads target regattas from `regattas.csv`, gathers Notice of Race (NOR), Sail
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
-playwright install chromium
 ```
 
 ### 2. Configure your Gemini API key
@@ -44,34 +43,26 @@ export GEMINI_MODEL="gemini-3.6-flash"
 
 The CLI reads regattas from `regattas.csv` (or any CSV passed via `--input`).
 
-### Minimal format (YachtScoring default)
-
-```csv
-regatta_id,name
-50577,2026/2027 AYC Frostbite Series 1
-```
-
-### Extended format (multi-provider & boat/class focus)
-
-All additional columns are optional:
+### Schema & Example
 
 ```csv
 regatta_id,name,provider,url,boat_class,boat_name
-50577,2026/2027 AYC Frostbite Series 1,yachtscoring,,J/105,Patriot
+50577,2026/2027 AYC Frostbite Series 1,manual,https://www.yachtscoring.com/emenu/50577,J/105,Velvet Hammer
+2027-viper-winter-series-1,2027 Viper Winter Series 1,manual,https://www.regattanetwork.com/event/31919,Viper,
 ```
 
 | Column | Required | Description |
 | --- | --- | --- |
-| `regatta_id` | Yes | Event identifier (digits only for `yachtscoring`; any non-empty slug allowed for `manual` and other providers) |
+| `regatta_id` | Yes | Unique event identifier (any non-empty slug or ID) |
 | `name` | Yes | Human-readable regatta name |
-| `provider` | No | Regatta management platform (`yachtscoring` default, or `manual` / `local` for manually copied local folders) |
-| `url` | No | Optional direct URL override for the event page |
-| `boat_class` | No | Optional division/class to highlight in logistics & standings (e.g., `J/105`) |
+| `provider` | Yes | Set to `manual` (or alias `local`) for locally copied drop folders (web scraping is not supported) |
+| `url` | No | Optional display link for the event/notice-board page (never scraped) |
+| `boat_class` | No | Optional division/class to highlight in logistics & standings (e.g., `J/105`, `Viper`) |
 | `boat_name` | No | Optional boat name to highlight in standings **and** link a boat profile from `boats/<boat_slug>/config.json` (e.g., `Velvet Hammer`, `Dragonfly`). Multiple rows may share the same `regatta_id` for different boats. |
 
 ### Manual Local Regatta Setup (`provider=manual`)
 
-For regattas not hosted on YachtScoring (or where you download NOR/SI PDFs and race results manually), use the built-in `manual` provider (zero web scraping, full parity with YachtScoring):
+Download or save your regatta's NOR/SI PDFs, browser-saved HTML/CSV results, and optional scratch sheet into local drop folders (see [REGATTA_SETUP_GUIDE.md](REGATTA_SETUP_GUIDE.md) for the full reference):
 
 ```bash
 # 1. Scaffold drop folders + manual_config.json and add the row to regattas.csv
@@ -167,8 +158,8 @@ Add a row with the boat's `boat_class` and `boat_name` (multiple boats can share
 
 ```csv
 regatta_id,name,provider,url,boat_class,boat_name
-50577,2026/2027 AYC Frostbite Series 1,yachtscoring,,J/105,Velvet Hammer
-50577,2026/2027 AYC Frostbite Series 1,yachtscoring,,J/105,Dragonfly
+50577,2026/2027 AYC Frostbite Series 1,manual,https://www.yachtscoring.com/emenu/50577,J/105,Velvet Hammer
+50577,2026/2027 AYC Frostbite Series 1,manual,https://www.yachtscoring.com/emenu/50577,J/105,Dragonfly
 ```
 
 ### 4. Inspect, re-ingest, or preview wind matching
@@ -223,7 +214,7 @@ Or by day number:
 .venv/bin/python src/morning_briefing.py --input regattas.csv --phase pre_day --day 2
 ```
 
-**3. End-of-Day briefing (after racing finishes, pulling standings via `race_extract.py`):**
+**3. End-of-Day briefing (after racing finishes, parsing saved results in `input/results/`):**
 ```bash
 .venv/bin/python src/morning_briefing.py --input regattas.csv --phase end_of_day --date 2026-11-15
 ```
@@ -240,7 +231,7 @@ Generates `pre_regatta` plus both `pre_day` and `end_of_day` briefings for every
 .venv/bin/python src/morning_briefing.py --input regattas.csv --phase all --dry-run-schedule
 ```
 
-### Filter by regatta, class, boat, or force fresh scraping
+### Filter by regatta, class, boat, or force local re-conversion & fresh weather
 
 ```bash
 .venv/bin/python src/morning_briefing.py \
@@ -267,7 +258,7 @@ Generates `pre_regatta` plus both `pre_day` and `end_of_day` briefings for every
 | `--as-of` | *(now)* | ISO datetime simulating current time (useful for replaying past race days with cached weather) |
 | `--boat-class` | *(from CSV)* | Override class/division focus |
 | `--boat-name` | *(from CSV)* | Filter to a matching boat row in `regattas.csv`, or override boat name if not listed |
-| `--refresh` | `false` | Re-scrape website overview, event PDFs, and `race_extract.py` results |
+| `--refresh` | `false` | Re-convert local documents/results/fleet from disk and fetch fresh weather |
 | `--model` | `gemini-3.6-flash` | Gemini model override (or set `GEMINI_MODEL` env var) |
 | `--dry-run-schedule` | `false` | Print planned multi-day briefing schedule without calling briefing synthesis |
 | `-v`, `--verbose` | `false` | Show detailed per-step diagnostics (tool arguments, per-model timings) |
@@ -285,10 +276,11 @@ regattas/
 └── 50577_20262027_AYC_Frostbite_Series_1/
     ├── overview.json                             # Cached event overview metadata
     ├── schedule.json                             # Cached multi-day racing schedule
-    ├── pdf/                                      # Downloaded NOR, SI, Amendment PDFs
+    ├── input/                                    # User drop folders (documents/, results/, fleet/)
+    ├── pdf/                                      # Mirrored NOR, SI, Amendment PDFs
     ├── md/                                       # Converted Markdown documents
-    ├── results/                                  # race_extract.py division standings Markdown
-    ├── weather/                                  # Cached OpenWeatherMap One Call 4.0 forecasts
+    ├── results/                                  # Normalized division standings Markdown
+    ├── weather/                                  # Cached OpenWeatherMap One Call 4.0 forecasts & daily outlooks
     ├── feedback/                                 # Optional per-day competitor debrief notes
     └── briefings/
         ├── index.html                            # Regatta briefing hub (all boats, phases & days)
@@ -313,13 +305,10 @@ Open `regattas/index.html` or any individual HTML briefing directly in any brows
   .venv/bin/python src/manage_boats.py list
   .venv/bin/python src/manage_boats.py init --boat-name "Dragonfly" --boat-class "J/105" --tuning-pdf working/J105_TuningGuide_13xx_north.pdf --ingest
   ```
-- **Download & convert YachtScoring NOR/SI PDFs standalone:**
+- **Initialize or verify local regatta drop folders (`provider=manual`):**
   ```bash
-  .venv/bin/python src/get_regatta_details.py --input regattas.csv --output-dir regattas
-  ```
-- **Extract YachtScoring cumulative results standalone:**
-  ```bash
-  .venv/bin/python working/get-results/race_extract.py 50577 --output-dir regattas/50577_results
+  .venv/bin/python src/manage_manual_regatta.py init --regatta-id 2026-club-spring --name "2026 Club Spring Series" --add-to-csv
+  .venv/bin/python src/manage_manual_regatta.py sync --regatta-id 2026-club-spring
   ```
 
 ---

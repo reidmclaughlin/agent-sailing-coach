@@ -12,7 +12,6 @@ Before running the agent, confirm:
    ```bash
    source .venv/bin/activate
    pip install -r requirements.txt
-   playwright install chromium
    ```
 2. **API keys configured in `.env`:**
    ```bash
@@ -25,11 +24,12 @@ Before running the agent, confirm:
 3. **Target regattas and class focus configured in `regattas.csv`:**
    ```csv
    regatta_id,name,provider,url,boat_class,boat_name
-   50577,2026/2027 AYC Frostbite Series 1,yachtscoring,,J/105,Velvet Hammer
+   50577,2026/2027 AYC Frostbite Series 1,manual,https://www.yachtscoring.com/emenu/50577,J/105,Velvet Hammer
    ```
-   - `boat_class` focuses the briefing's rules, amendments, checklist, and `race_extract.py` standings strictly on that class (currently `J/105`).
-   - Filling `boat_name` (e.g., `Velvet Hammer`, `Dragonfly`) highlights that boat's standing, automatically links its configuration from `boats/<boat_slug>/config.json`, and writes its briefings into its own subfolder `regattas/<slug>/briefings/<boat_slug>/` (so multiple boats in the same regatta share NOR/SI/results/weather/course diagrams without overwriting each other's briefings or Quick-Tune pages). Leaving `boat_name` blank skips boat-config linking and writes directly into `regattas/<slug>/briefings/`.
-   - When multiple boats share a regatta in `regattas.csv`, passing `--boat-name "Dragonfly"` filters the run to just that boat's row; omitting `--boat-name` generates briefings for every configured boat (sharing the `--refresh` scrape across boats in the same regatta).
+   - `provider` should be set to `manual` (automated YachtScoring scraping is no longer supported; save documents, entry lists, and results into `regattas/<slug>/input/`).
+   - `boat_class` focuses the briefing's rules, amendments, checklist, and parsed standings strictly on that class (e.g., `J/105`).
+   - Filling `boat_name` (e.g., `Velvet Hammer`, `Dragonfly`) highlights that boat's standing, automatically links its configuration from `boats/<boat_slug>/config.json`, isolates per-boat feedback/telemetry/plans, and writes its briefings into its own subfolder `regattas/<slug>/briefings/<boat_slug>/` (so multiple boats in the same regatta share NOR/SI/results/weather/course diagrams without overwriting each other's briefings or Quick-Tune pages). Leaving `boat_name` blank skips boat-config linking and writes directly into `regattas/<slug>/briefings/`.
+   - When multiple boats share a regatta in `regattas.csv`, passing `--boat-name "Dragonfly"` filters the run to just that boat's row; omitting `--boat-name` generates briefings for every configured boat (sharing one local ingest & weather refresh across boats in the same regatta).
 
 4. **Per-boat configuration & tuning guides (`boats/`):**
    ```bash
@@ -105,8 +105,8 @@ Copy `boats/_template/config.json` to `boats/<boat_slug>/config.json` and edit `
 
 ```csv
 regatta_id,name,provider,url,boat_class,boat_name
-50577,2026/2027 AYC Frostbite Series 1,yachtscoring,,J/105,Velvet Hammer
-50577,2026/2027 AYC Frostbite Series 1,yachtscoring,,J/105,Dragonfly
+50577,2026/2027 AYC Frostbite Series 1,manual,https://www.yachtscoring.com/emenu/50577,J/105,Velvet Hammer
+50577,2026/2027 AYC Frostbite Series 1,manual,https://www.yachtscoring.com/emenu/50577,J/105,Dragonfly
 ```
 
 ### Step 3 — Verify, preview, and run briefings
@@ -120,7 +120,7 @@ regatta_id,name,provider,url,boat_class,boat_name
   --boat-name "Dragonfly" --boat-class "J/105" \
   --wind-start 8 --wind-end 15 --gust 20
 
-# Generate Day 3 pre-race briefings for ALL boats in regattas.csv (shares one --refresh scrape per regatta)
+# Generate Day 3 pre-race briefings for ALL boats in regattas.csv (shares one local ingest & weather refresh per regatta)
 .venv/bin/python src/morning_briefing.py --input regattas.csv --phase pre_day --day 3 --refresh
 
 # Or generate Day 3 pre-race for a single boat only
@@ -144,7 +144,7 @@ All commands below assume you are in `/home/reidm/ag/agent-sailing-coach`.
   --refresh
 ```
 - **Outputs:** `regattas/<slug>/briefings/pre_regatta.{html,md,json}`
-- **Includes:** Full multi-day race schedule, venue & decimal lat/lon, **entered fleet summary & boat roster** from the YachtScoring Scratch Sheet (including starting sequence slot), course marks & embedded course diagrams, class-specific NOR/SI rules & amendments, VHF channel, safety/crew requirements, shore/docking rules, and pre-event preparation checklist. **No race results** are included (racing has not started).
+- **Includes:** Full multi-day race schedule, venue & decimal lat/lon, **daily weather outlook** from OpenWeatherMap One Call API 4.0 (`timeline/1day`), **entered fleet summary & boat roster** from your saved scratch sheet/registration file in `input/fleet/` (including starting sequence slot), course marks & embedded course diagrams, class-specific NOR/SI rules & amendments, VHF channel, safety/crew requirements, shore/docking rules, and pre-event preparation checklist. **No race results** are included (racing has not started).
 
 ---
 
@@ -175,7 +175,7 @@ By day number only (automatically resolves the date from `schedule.json` / NOR/S
 ---
 
 ### C. End-of-Day Recap (`end_of_day`)
-**When to run:** After racing concludes for the day and provisional results are posted on YachtScoring.
+**When to run:** After racing concludes for the day and provisional results have been saved locally into `regattas/<slug>/input/results/`.
 ```bash
 .venv/bin/python src/morning_briefing.py \
   --input regattas.csv \
@@ -185,7 +185,7 @@ By day number only (automatically resolves the date from `schedule.json` / NOR/S
   --refresh
 ```
 - **Outputs:** `regattas/<slug>/briefings/day_02_2026-11-22_end_of_day.{html,md,json}`
-- **Results workflow (saved HTML):** Open the regatta's cumulative results page in your browser (e.g., `https://www.yachtscoring.com/event_results_cumulative/50577`) and **Save Page As HTML** into `regattas/<slug>/results/`. The agent automatically parses the newest saved `.html` file (including all completed races and throwout `TO` columns) into per-division `<regatta_id>_<Division>.md` files with zero browser scraping.
+- **Results workflow (saved local files):** Open your regatta's cumulative results page in your browser (YachtScoring, Regatta Network, Sailwave, etc.) and **Save Page As HTML** (or export `.csv`/`.pdf`/`.md`) into `regattas/<slug>/input/results/`. The agent automatically detects new or updated files and parses them (including all completed races and throwout `TO` columns) into per-division `<regatta_id>_<Division>.md` files with zero web scraping.
 - **Includes:** Fresh cumulative `J/105` standings parsed from the saved results HTML, race-by-race takeaways, throwout status, **competitor on-water feedback** (woven into **Race Day Summary** and rendered in **Competitor Feedback & On-Water Debrief**), time-sensitive post-race deadlines (protest & penalty acknowledgement email cutoffs, hearing postings), and next-day preview.
 - **Results & feedback rule:** Day 1 `end_of_day` includes Day 1 results & feedback; Day $N$ `end_of_day` includes cumulative results through Day $N$ and Day $N$'s competitor feedback only (excluding any later days if backtesting).
 
@@ -436,8 +436,8 @@ npx wrangler login
 ## 7. Quick Troubleshooting
 
 - **Transient `503 UNAVAILABLE` from Gemini:** The agent fails fast (`attempts=2`) and automatically switches across Flash models (`gemini-3.6-flash` → `gemini-3.5-flash` → `gemini-3.7-flash` → `gemini-3.8-flash`). You can also pin a model explicitly with `--model <name>`.
-- **Not seeing a new SI amendment or today's results:** Pass `--refresh` to bypass local cache and re-scrape YachtScoring documents and `race_extract.py` results.
-- **Want to inspect where time is spent:** Run with `-v` to see timestamped `[+X.Xs]` progress lines, live Stage 2 JSON streaming bytes, tool cache hits vs. Chromium scrapes, and the end-of-run timing breakdown.
+- **Not seeing a new SI amendment or today's results:** Confirm the new file is copied into `regattas/<slug>/input/documents/` or `input/results/` (and does not start with `.` or `_`), then pass `--refresh` to force local re-conversion and refresh cached `schedule.json` / weather.
+- **Want to inspect where time is spent:** Run with `-v` to see timestamped `[+X.Xs]` progress lines, live Stage 2 JSON streaming bytes, tool cache hits, and the end-of-run timing breakdown.
 - **Run offline tests after editing `regattas.csv` or code:**
   ```bash
   .venv/bin/pytest -v

@@ -168,6 +168,115 @@ def extract_coordinates_from_text(text: str) -> list[CoordinateMatch]:
     return matches
 
 
+_ADMIN_PREFIX_RE = re.compile(
+    r"^(?:City|Town|Village|Borough|Township|Municipality)\s+of\s+",
+    re.IGNORECASE,
+)
+_COUNTY_SEGMENT_RE = re.compile(r"\b(?:County|Parish)\s*$", re.IGNORECASE)
+_POSTAL_CODE_SEGMENT_RE = re.compile(
+    r"^(?:\d{5}(?:-\d{4})?|[A-Z]\d[A-Z]\s*\d[A-Z]\d|[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2})$",
+    re.IGNORECASE,
+)
+_TRAILING_US_ZIP_RE = re.compile(r"\s+\d{5}(?:-\d{4})?$")
+_US_COUNTRY_TOKENS = {
+    "united states",
+    "united states of america",
+    "usa",
+    "u.s.a.",
+    "us",
+    "u.s.",
+}
+_STREET_ADDRESS_RE = re.compile(r"^\d+\s+\S")
+
+
+def _build_geocode_fallback_queries(
+    query: str,
+    *,
+    allow_broad_fallback: bool = True,
+) -> list[str]:
+    """Build an ordered, deduplicated list of progressively simplified Nominatim queries.
+
+    Handles verbose administrative queries such as:
+    'Sarasota Sailing Squadron, City of Sarasota, Sarasota County, Florida, 34236, United States'
+    by stripping administrative noise ('City of ...', county, postal codes) before optionally
+    falling back to city/region level while never collapsing to a single state or country.
+    """
+    cleaned_query = " ".join(query.strip().split())
+    if not cleaned_query:
+        return []
+
+    candidates: list[str] = []
+    seen: set[str] = set()
+
+    def _add(candidate: str) -> None:
+        norm = " ".join(candidate.strip().split())
+        if not norm:
+            return
+        key = norm.lower()
+        if key not in seen:
+            seen.add(key)
+            candidates.append(norm)
+
+    _add(cleaned_query)
+
+    parts = [p.strip() for p in cleaned_query.split(",") if p.strip()]
+    if len(parts) < 2:
+        return candidates
+
+    cleaned_parts: list[str] = []
+    for raw_part in parts:
+        part = _ADMIN_PREFIX_RE.sub("", raw_part).strip()
+        if not part:
+            continue
+        if _COUNTY_SEGMENT_RE.search(part):
+            continue
+        if _POSTAL_CODE_SEGMENT_RE.fullmatch(part):
+            continue
+        part = _TRAILING_US_ZIP_RE.sub("", part).strip()
+        if not part:
+            continue
+        if cleaned_parts and cleaned_parts[-1].lower() == part.lower():
+            continue
+        cleaned_parts.append(part)
+
+    if not cleaned_parts:
+        return candidates
+
+    us_country: str | None = None
+    core = list(cleaned_parts)
+    if len(core) >= 2 and core[-1].lower() in _US_COUNTRY_TOKENS:
+        us_country = core[-1]
+        core = core[:-1]
+
+    if not core:
+        return candidates
+
+    # 1. Administratively cleaned full query (without 'City of ', county, or ZIP)
+    _add(", ".join(core))
+
+    # 2. If segment 1 is a street address (e.g., "Club, 1717 Ken Thompson Pkwy, Sarasota, FL"),
+    #    try the street address directly as well as Club + city + state.
+    if len(core) >= 4 and _STREET_ADDRESS_RE.match(core[1]):
+        _add(", ".join(core[1:]))
+        _add(", ".join([core[0], *core[2:]]))
+
+    # 3. POI + state/region (helps when OSM places a club on an island/unincorporated area)
+    if len(core) >= 3 and not _STREET_ADDRESS_RE.match(core[0]):
+        if us_country or len(core) == 3:
+            _add(f"{core[0]}, {core[-1]}")
+        elif len(core) >= 4:
+            _add(f"{core[0]}, {core[-2]}, {core[-1]}")
+
+    # 4. Broad city/region fallback (only when allowed; always keep >= 2 geographic parts)
+    if allow_broad_fallback and len(core) >= 3:
+        for start in range(1, len(core) - 1):
+            tail = core[start:]
+            if len(tail) >= 2:
+                _add(", ".join(tail))
+
+    return candidates
+
+
 def _load_geocode_cache(cache_path: Path | None) -> dict[str, dict]:
     if not cache_path or not cache_path.exists():
         return {}
@@ -188,10 +297,13 @@ def geocode_venue(
     query: str,
     cache_path: Path | None = None,
     http_client: httpx.Client | None = None,
+    *,
+    allow_broad_fallback: bool = True,
 ) -> VenueLocation:
     """Resolve a venue/location query to signed decimal lat/lon using OpenStreetMap Nominatim.
 
-    Enforces a strict 10s HTTP timeout and supports optional local JSON caching.
+    Enforces a strict 10s HTTP timeout, supports optional local JSON caching, and
+    progressively simplifies verbose queries when Nominatim returns no exact match.
     """
     cleaned_query = " ".join(query.strip().split())
     if not cleaned_query:
@@ -202,43 +314,72 @@ def geocode_venue(
     if cache_key in cache:
         return VenueLocation.model_validate(cache[cache_key])
 
-    params = {"q": cleaned_query, "format": "json", "limit": 1}
+    candidates = _build_geocode_fallback_queries(
+        cleaned_query,
+        allow_broad_fallback=allow_broad_fallback,
+    )
     headers = {"User-Agent": USER_AGENT}
+    owned_client: httpx.Client | None = None
+    network_failed = False
 
     try:
-        if http_client is not None:
-            response = http_client.get(NOMINATIM_SEARCH_URL, params=params, headers=headers)
-        else:
-            with httpx.Client(timeout=HTTP_TIMEOUT_SECONDS, follow_redirects=True) as client:
+        for candidate in candidates:
+            cand_key = candidate.lower()
+            if cand_key in cache:
+                cached = VenueLocation.model_validate(cache[cand_key])
+                resolved = cached.model_copy(update={"venue_name": cleaned_query})
+                if not network_failed and cache_key != cand_key:
+                    cache[cache_key] = resolved.model_dump()
+                    _save_geocode_cache(cache_path, cache)
+                return resolved
+
+            if network_failed:
+                continue
+
+            params = {"q": candidate, "format": "json", "limit": 1}
+            try:
+                client = http_client
+                if client is None:
+                    if owned_client is None:
+                        owned_client = httpx.Client(
+                            timeout=HTTP_TIMEOUT_SECONDS,
+                            follow_redirects=True,
+                        )
+                    client = owned_client
                 response = client.get(NOMINATIM_SEARCH_URL, params=params, headers=headers)
-        response.raise_for_status()
-        results = response.json()
-    except Exception:
-        return VenueLocation(
-            venue_name=cleaned_query,
-            city_region=cleaned_query,
-            coordinate_source="unresolved",
-        )
+                response.raise_for_status()
+                results = response.json()
+            except Exception:
+                network_failed = True
+                continue
 
-    if not results:
-        return VenueLocation(
-            venue_name=cleaned_query,
-            city_region=cleaned_query,
-            coordinate_source="unresolved",
-        )
+            if not results:
+                continue
 
-    top = results[0]
-    lat = round(float(top["lat"]), 6)
-    lon = round(float(top["lon"]), 6)
-    display_name = str(top.get("display_name", cleaned_query))
+            top = results[0]
+            lat = round(float(top["lat"]), 6)
+            lon = round(float(top["lon"]), 6)
+            display_name = str(top.get("display_name", candidate))
 
-    venue = VenueLocation(
+            matched_venue = VenueLocation(
+                venue_name=candidate,
+                city_region=display_name,
+                latitude=lat,
+                longitude=lon,
+                coordinate_source="geocoded",
+            )
+            resolved = matched_venue.model_copy(update={"venue_name": cleaned_query})
+            cache[cand_key] = matched_venue.model_dump()
+            if cache_key != cand_key:
+                cache[cache_key] = resolved.model_dump()
+            _save_geocode_cache(cache_path, cache)
+            return resolved
+    finally:
+        if owned_client is not None:
+            owned_client.close()
+
+    return VenueLocation(
         venue_name=cleaned_query,
-        city_region=display_name,
-        latitude=lat,
-        longitude=lon,
-        coordinate_source="geocoded",
+        city_region=cleaned_query,
+        coordinate_source="unresolved",
     )
-    cache[cache_key] = venue.model_dump()
-    _save_geocode_cache(cache_path, cache)
-    return venue

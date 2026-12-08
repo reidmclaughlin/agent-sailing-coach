@@ -901,3 +901,95 @@ def test_live_noaa_smoke_annapolis_severn_river(tmp_path: Path):
     if brief.live_nowcast is not None:
         assert datetime.fromisoformat(brief.live_nowcast.timestamp).tzinfo is not None
         assert brief.live_nowcast.station.distance_nm <= 15.0
+
+
+def test_pre_regatta_omits_tactical_tide_and_current_brief(tmp_path: Path):
+    from src.agent.briefing_agent import _resolve_tidal_target
+    from src.models.briefing import NOAAStationInfo, TideEvent
+
+    race_days = [
+        RaceDaySchedule(day_number=1, date="2027-01-09", day_of_week="Saturday", first_warning_time="12:00 EST"),
+        RaceDaySchedule(day_number=2, date="2027-01-10", day_of_week="Sunday", first_warning_time="10:00 EST"),
+    ]
+
+    # pre_regatta never schedules a tidal target; pre_day and end_of_day still do
+    assert _resolve_tidal_target(BriefingRequest(phase="pre_regatta", target_date="2027-01-09"), race_days) == (
+        None,
+        None,
+    )
+    assert _resolve_tidal_target(
+        BriefingRequest(phase="pre_day", target_date="2027-01-09", day_number=1), race_days
+    ) == ("2027-01-09", "12:00 EST")
+    assert _resolve_tidal_target(
+        BriefingRequest(phase="end_of_day", target_date="2027-01-09", day_number=1), race_days
+    ) == ("2027-01-10", "10:00 EST")
+
+    # Even if a legacy pre_regatta briefing object carries tidal_current_briefing, renderers & outputs suppress it
+    legacy_tb = TidalCurrentBriefing(
+        query_lat=27.336581,
+        query_lon=-82.530855,
+        race_date="2027-01-09",
+        window_start="2027-01-09T10:00:00-05:00",
+        window_end="2027-01-09T16:00:00-05:00",
+        window_start_hhmm="10:00",
+        window_end_hhmm="16:00",
+        fetched_at="2026-12-08T16:30:00-05:00",
+        tide_station=NOAAStationInfo(
+            station_id="8726384",
+            name="Port Manatee",
+            latitude=27.638,
+            longitude=-82.562,
+            distance_nm=18.2,
+        ),
+        tide_events=[
+            TideEvent(
+                timestamp="2027-01-09T11:30:00-05:00",
+                local_time_label="11:30 EST",
+                event_type="H",
+                height_ft=1.8,
+                in_race_window=True,
+            )
+        ],
+    )
+    briefing = RegattaBriefing(
+        regatta_id="2027-viper-winter-series-1",
+        regatta_name="2027 Viper Winter Series 1",
+        provider="manual",
+        event_url="https://www.regattanetwork.com/event/31919",
+        phase="pre_regatta",
+        generated_at="2026-12-08T16:30:00-05:00",
+        target_date="2027-01-09",
+        total_race_days=2,
+        headline="2027 Viper Winter Series 1 — Pre-Regatta Briefing",
+        executive_summary="Two days of racing on Sarasota Bay.",
+        regatta_summary=RegattaSummary(
+            regatta_name="2027 Viper Winter Series 1",
+            start_date="2027-01-09",
+            end_date="2027-01-10",
+            race_days=race_days,
+            venue=VenueLocation(
+                venue_name="Sarasota Sailing Squadron",
+                racing_area="Sarasota Bay",
+                latitude=27.336581,
+                longitude=-82.530855,
+                coordinate_source="geocoded",
+                timezone="America/New_York",
+            ),
+        ),
+        tidal_current_briefing=legacy_tb,
+        next_day_logistics=LogisticsChecklist(vhf_channels=["VHF Ch 72"]),
+    )
+
+    html = render_briefing_html(briefing, stem="pre_regatta")
+    assert 'id="tidal-current-briefing"' not in html
+    assert "Tactical Tide &amp; Current Brief" not in html
+    assert "NOAA Tides &amp; Currents" not in html
+    assert "pre_regatta_tides_currents.html" not in html
+
+    md = render_briefing_markdown(briefing)
+    assert "Tactical Tide & Current Brief" not in md
+
+    out_dir = tmp_path / "briefings"
+    outputs = write_briefing_outputs(briefing, out_dir, "pre_regatta")
+    assert "tides_currents_html" not in outputs
+    assert not (out_dir / "pre_regatta_tides_currents.html").exists()

@@ -521,8 +521,8 @@
           <a href="{{ tuning_patterns_page_href }}?from={{ stem }}.html"><strong>Pattern Adjustments</strong></a> &middot;
           {% endif %}
           <a href="{{ stem }}.md">Markdown</a> &middot;
-          <a href="{{ stem }}.json">Structured JSON</a> &middot;
-          <a href="{{ briefing.event_url }}" target="_blank" rel="noopener">Official Notice Board</a>
+          <a href="{{ stem }}.json">Structured JSON</a>{% set nb_url = notice_board_url(briefing) %}{% if nb_url %} &middot;
+          <a href="{{ nb_url }}" target="_blank" rel="noopener">Official Notice Board</a>{% endif %}
         </div>
       </div>
 
@@ -660,7 +660,12 @@
           {{ briefing.next_day_logistics.vhf_channels[0] if briefing.next_day_logistics.vhf_channels else "Check SIs" }}
         </div>
         <div class="stat-sub">
-          <a href="{{ briefing.regatta_summary.official_notice_board_url or briefing.event_url }}" target="_blank" rel="noopener">Official Notice Board</a>
+          {% set nb_url = notice_board_url(briefing) %}
+          {% if nb_url %}
+          <a href="{{ nb_url }}" target="_blank" rel="noopener">Official Notice Board</a>
+          {% else %}
+          Check Club Notice Board
+          {% endif %}
         </div>
       </div>
 
@@ -674,9 +679,19 @@
           {% if briefing.weather_briefing.alerts %} &middot; <strong>{{ briefing.weather_briefing.alerts | length }} alert(s)</strong>{% endif %}
         </div>
       </div>
+      {% elif briefing.phase == "pre_regatta" and briefing.daily_weather and briefing.daily_weather.days %}
+      {% set dw_stat = briefing.daily_weather %}
+      <div class="stat-card">
+        <div class="stat-label">Regatta Weather Outlook ({{ dw_stat.days | length }} Race Day{% if dw_stat.days | length != 1 %}s{% endif %})</div>
+        <div class="stat-value">{{ dw_stat.wind_summary_kts or dw_stat.temp_summary_f or "See Outlook" }}</div>
+        <div class="stat-sub">
+          {% if dw_stat.temp_summary_f %}{{ dw_stat.temp_summary_f }}{% endif %}
+          {% if dw_stat.precip_summary %}{% if dw_stat.temp_summary_f %} &middot; {% endif %}{{ dw_stat.precip_summary }}{% endif %}
+        </div>
+      </div>
       {% endif %}
 
-      {% if briefing.tidal_current_briefing %}
+      {% if briefing.phase != "pre_regatta" and briefing.tidal_current_briefing %}
       {% set tb_stat = briefing.tidal_current_briefing %}
       <div class="stat-card">
         <div class="stat-label">NOAA Tides &amp; Currents ({{ tb_stat.race_date }})</div>
@@ -1090,7 +1105,107 @@
     </section>
     {% endif %}
 
-    {% if briefing.tidal_current_briefing %}
+    {% if briefing.phase == "pre_regatta" and briefing.daily_weather and briefing.daily_weather.days %}
+    {% set dw = briefing.daily_weather %}
+    <section class="card" id="daily-weather-outlook">
+      <h2>
+        Regatta Daily Weather Outlook
+        <span class="badge">Daily Aggregation &middot; {{ dw.days | length }} Race Day{% if dw.days | length != 1 %}s{% endif %}</span>
+        <span class="badge" style="background: #e0f2fe; color: #0369a1;">OWM One Call 4.0</span>
+      </h2>
+
+      {% if dw.headline_summary %}
+      <p>{{ dw.headline_summary }}</p>
+      {% endif %}
+
+      <div class="weather-summary-bar">
+        <div class="weather-metric">
+          <div class="label">Wind Speed</div>
+          <div class="value">{{ dw.wind_summary_kts or "—" }}</div>
+        </div>
+        <div class="weather-metric">
+          <div class="label">Temperature</div>
+          <div class="value">{{ dw.temp_summary_f or "—" }}</div>
+        </div>
+        <div class="weather-metric">
+          <div class="label">Precipitation</div>
+          <div class="value">{{ dw.precip_summary or "—" }}</div>
+        </div>
+      </div>
+
+      <div class="table-wrap" style="margin-top: 0.75rem;">
+        <table>
+          <thead>
+            <tr>
+              <th>Race Day</th>
+              <th>Temperature (&deg;F)</th>
+              <th>Wind (kt &amp; Dir)</th>
+              <th>Precipitation &amp; Conditions</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for d in dw.days %}
+            <tr>
+              <td>
+                <strong>{% if d.day_number %}Day {{ d.day_number }}{% else %}Race Day{% endif %}</strong><br>
+                <span style="font-size: 0.82rem; color: var(--muted);">{{ d.date }}{% if d.day_of_week %} &middot; {{ d.day_of_week }}{% endif %}</span>
+              </td>
+              <td>
+                <strong>{% if d.temp_day_f is not none %}{{ "%.0f"|format(d.temp_day_f) }}&deg;F day{% else %}&mdash;{% endif %}</strong>
+                {% if d.temp_min_f is not none and d.temp_max_f is not none %}
+                <span style="color: var(--muted);">({{ "%.0f"|format(d.temp_min_f) }}&deg;&ndash;{{ "%.0f"|format(d.temp_max_f) }}&deg;F)</span>
+                {% endif %}
+                {% if d.temp_morn_f is not none or d.temp_eve_f is not none %}
+                <div style="font-size: 0.8rem; color: var(--muted);">
+                  {% if d.temp_morn_f is not none %}Morn {{ "%.0f"|format(d.temp_morn_f) }}&deg;F{% endif %}
+                  {% if d.temp_eve_f is not none %}{% if d.temp_morn_f is not none %} &middot; {% endif %}Eve {{ "%.0f"|format(d.temp_eve_f) }}&deg;F{% endif %}
+                </div>
+                {% endif %}
+              </td>
+              <td>
+                <strong>{% if d.wind_speed_kts is not none %}{{ "%.1f"|format(d.wind_speed_kts) }} kt{% else %}&mdash;{% endif %}</strong>
+                {% if d.wind_deg is not none %}
+                <span style="color: var(--muted);">&middot; {{ "%03d"|format(d.wind_deg) }}&deg; {{ d.wind_cardinal }}</span>
+                {% endif %}
+                {% if d.wind_gust_kts is not none and (d.wind_speed_kts is none or d.wind_gust_kts > d.wind_speed_kts) %}
+                <div style="font-size: 0.8rem; color: var(--muted);">Gusts to {{ "%.1f"|format(d.wind_gust_kts) }} kt</div>
+                {% endif %}
+              </td>
+              <td>
+                <strong>{% if d.precip_mm > 0 %}{{ "%.1f"|format(d.precip_mm) }} mm ({{ "%.2f"|format(d.precip_in) }} in){% else %}0.0 mm (Dry){% endif %}</strong>
+                {% if d.precip_prob_pct is not none %}
+                <span style="color: var(--muted);">&middot; {{ d.precip_prob_pct }}% prob</span>
+                {% endif %}
+                {% if d.weather_description or d.weather_main or d.clouds_pct is not none %}
+                <div style="font-size: 0.8rem; color: var(--muted);">
+                  {{ (d.weather_description or d.weather_main) | capitalize }}{% if d.clouds_pct is not none %}{% if d.weather_description or d.weather_main %} &middot; {% endif %}Clouds {{ d.clouds_pct }}%{% endif %}
+                </div>
+                {% endif %}
+              </td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+
+      {% if dw.tactical_notes %}
+      <h3>Pre-Regatta Weather Prep Takeaways</h3>
+      <ul>
+        {% for note in dw.tactical_notes %}
+        <li>{{ note }}</li>
+        {% endfor %}
+      </ul>
+      {% endif %}
+
+      <p class="weather-meta-note">
+        Source: <code>{{ dw.provider }}</code>
+        {% if dw.fetched_at %} &middot; Fetched: <code>{{ dw.fetched_at }}</code>{% endif %}
+        {% if dw.availability_note %} &middot; {{ dw.availability_note }}{% endif %}
+      </p>
+    </section>
+    {% endif %}
+
+    {% if briefing.phase != "pre_regatta" and briefing.tidal_current_briefing %}
     {% set tb = briefing.tidal_current_briefing %}
     <section class="card" id="tidal-current-briefing">
       <h2>
