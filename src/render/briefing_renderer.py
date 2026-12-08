@@ -2,7 +2,7 @@ import hashlib
 import json
 import math
 import re
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
@@ -164,7 +164,7 @@ def _render_competitor_feedback_overview_markdown(
     regatta_asset_prefix: str = "../",
 ) -> list[str]:
     cf = briefing.competitor_feedback
-    if not cf:
+    if not cf or not (briefing.boat_name_focus or "").strip():
         return []
     has_overview = bool(
         cf.summary
@@ -245,7 +245,7 @@ def _render_competitor_debrief_notes_markdown(
     regatta_asset_prefix: str = "../",
 ) -> list[str]:
     cf = briefing.competitor_feedback
-    if not cf or not cf.competitor_notes:
+    if not cf or not cf.competitor_notes or not (briefing.boat_name_focus or "").strip():
         return []
     note_heading_level = "###" if heading_level == "##" else "####"
     lines: list[str] = [f"{heading_level} Competitor Debrief Notes", ""]
@@ -814,7 +814,11 @@ def _render_strategic_considerations_markdown(briefing: RegattaBriefing) -> list
 
 
 def _render_plan_execution_review_markdown(briefing: RegattaBriefing) -> list[str]:
-    if briefing.phase != "end_of_day" or not briefing.plan_execution_review:
+    if (
+        briefing.phase != "end_of_day"
+        or not (briefing.boat_name_focus or "").strip()
+        or not briefing.plan_execution_review
+    ):
         return []
     rev = briefing.plan_execution_review
     if not (
@@ -868,6 +872,116 @@ def _render_plan_execution_review_markdown(briefing: RegattaBriefing) -> list[st
     return lines
 
 
+def _has_race_telemetry_content(briefing: RegattaBriefing) -> bool:
+    rt = briefing.race_telemetry
+    return bool(briefing.phase == "end_of_day" and rt is not None and rt.races)
+
+
+def _render_race_telemetry_markdown(
+    briefing: RegattaBriefing,
+    *,
+    regatta_asset_prefix: str = "../",
+) -> list[str]:
+    rt = briefing.race_telemetry
+    if not _has_race_telemetry_content(briefing) or rt is None:
+        return []
+
+    lines: list[str] = [f"## On-Water Race Telemetry ({rt.source_system})", ""]
+    meta_bits = [
+        f"**Races Tracked:** {len(rt.races)}",
+        f"**Active Racing:** {rt.active_racing_min} min ({rt.racing_distance_nm:.2f} nm)",
+        f"**Avg / Peak SOG:** {rt.overall_avg_sog_kts:.2f} / {rt.overall_max_sog_kts:.1f} kt",
+        f"**Tacks & Gybes:** {rt.total_maneuvers}",
+    ]
+    if rt.avg_tack_speed_loss_kts is not None:
+        meta_bits.append(f"**Avg Tack Loss:** {rt.avg_tack_speed_loss_kts:.2f} kt")
+    if rt.peak_abs_drift_deg is not None:
+        meta_bits.append(f"**Peak |Drift| (COG−HDG):** {rt.peak_abs_drift_deg:.1f}°")
+    lines.append("- " + " · ".join(meta_bits))
+    if rt.dock_breaks:
+        brk_str = ", ".join(
+            f"{b.start_local_label}–{b.end_local_label} ({b.duration_min} min)" for b in rt.dock_breaks
+        )
+        lines.append(f"- **Stationary / Dock Breaks Excluded:** {brk_str}")
+    if rt.source_files:
+        src_line = ", ".join(f"`{sf}`" for sf in rt.source_files)
+        if rt.sidecar_used and rt.sidecar_file:
+            src_line += f" (sidecar: `{rt.sidecar_file}`)"
+        lines.append(f"- **Source Log:** {src_line}")
+    lines.append("")
+
+    if rt.headline_summary:
+        lines.extend([rt.headline_summary, ""])
+    if rt.execution_highlights:
+        lines.extend(["### Execution Highlights Confirmed by Telemetry", ""])
+        for item in rt.execution_highlights:
+            lines.append(f"- {item}")
+        lines.append("")
+    if rt.coaching_observations:
+        lines.extend(["### Quantified Coaching Observations", ""])
+        for item in rt.coaching_observations:
+            lines.append(f"- {item}")
+        lines.append("")
+
+    lines.extend(
+        [
+            "### Race-by-Race Telemetry Summary",
+            "",
+            "| Race | Course | Window | Dur | Distance (Rhumb) | Avg / Peak SOG | Avg |Heel| | Med |Drift| | Maneuvers |",
+            "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |",
+        ]
+    )
+    for r in rt.races:
+        course_txt = r.course_name or "—"
+        if r.marks_sequence:
+            course_txt += f" ({'→'.join(r.marks_sequence)})"
+        dist_txt = f"{r.distance_sailed_nm:.2f} nm"
+        if r.rhumb_distance_nm:
+            dist_txt += f" ({r.rhumb_distance_nm:.2f})"
+        drift_txt = f"{r.median_abs_drift_deg:.1f}°" if r.median_abs_drift_deg is not None else "—"
+        lines.append(
+            f"| **{r.race_label}** | {course_txt} | {r.start_local_label[:5]}–{r.finish_local_label[:5]} | "
+            f"{r.duration_sec / 60.0:.1f}m | {dist_txt} | {r.avg_sog_kts:.2f} / {r.max_sog_kts:.1f} kt | "
+            f"{r.avg_abs_heel_deg:.1f}° | {drift_txt} | {r.tacks_count}T / {r.gybes_count}G |"
+        )
+    lines.append("")
+
+    for r in rt.races:
+        heading_course = f" — {r.course_name}" if r.course_name else ""
+        lines.extend([f"### {r.race_label}{heading_course} Details", ""])
+        if r.track_map and r.track_map.image_path:
+            img_href = resolve_regatta_relpath(r.track_map.image_path, regatta_asset_prefix)
+            lines.extend([f"![{r.track_map.title}]({img_href})", ""])
+        if r.start_metrics:
+            sm = r.start_metrics
+            start_line = (
+                f"- **Start ({sm.local_start_label}):** {sm.sog_at_start_kts:.2f} kt at line → "
+                f"{sm.sog_plus_30s_kts:.2f} kt at +30s ({sm.accel_30s_kts:+.2f} kt), HDG {sm.hdg_at_start:.0f}°T"
+            )
+            if sm.drift_at_start_deg is not None:
+                start_line += f", drift {sm.drift_at_start_deg:+.1f}°"
+            if sm.anomaly_flag:
+                start_line += f" — **Alert:** {sm.anomaly_flag}"
+            lines.extend([start_line, ""])
+        if r.legs:
+            lines.extend(
+                [
+                    "| Leg | Dur | Dist (Ratio) | Avg / P90 / Max SOG | Avg |Heel| | Med Drift | Maneuvers |",
+                    "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
+                ]
+            )
+            for l in r.legs:
+                ratio_txt = f" ({l.distance_ratio:.2f}x)" if l.distance_ratio else ""
+                d_txt = f"{l.median_drift_deg:+.1f}°" if l.median_drift_deg is not None else "—"
+                lines.append(
+                    f"| {l.leg_label} | {l.duration_sec / 60.0:.1f}m | {l.distance_sailed_nm:.2f} nm{ratio_txt} | "
+                    f"{l.avg_sog_kts:.2f} / {l.p90_sog_kts:.1f} / {l.max_sog_kts:.1f} kt | "
+                    f"{l.avg_abs_heel_deg:.1f}° | {d_txt} | {l.maneuvers_count} |"
+                )
+            lines.append("")
+    return lines
+
+
 def render_briefing_markdown(
     briefing: RegattaBriefing,
     *,
@@ -913,6 +1027,8 @@ def render_briefing_markdown(
         lines.extend(_render_results_recap_markdown(briefing))
         # 3. Plan Execution Review (measuring the day against Day N's morning written race plan)
         lines.extend(_render_plan_execution_review_markdown(briefing))
+        # 3b. On-Water Race Telemetry (Vakaros GPS/IMU metrics & track analysis)
+        lines.extend(_render_race_telemetry_markdown(briefing, regatta_asset_prefix=regatta_asset_prefix))
         # 4. Competitor Feedback & On-Water Debrief
         if briefing.competitor_feedback:
             lines.extend(
@@ -2049,6 +2165,234 @@ def race_plan_filename(stem: str) -> str:
     return f"{stem}_race_plan.html"
 
 
+def telemetry_filename(stem: str) -> str:
+    """Return the per-briefing filename for the standalone Race Telemetry & Track Analysis page."""
+    return f"{stem}_telemetry.html"
+
+
+def build_race_telemetry_chart_data(race: object) -> dict | None:
+    """Build synchronized SVG chart geometry and JSON hover data for one TelemetryRaceSummary."""
+    pts = list(getattr(race, "chart_points", None) or [])
+    if len(pts) < 2:
+        return None
+
+    width = 960.0
+    pad_l = 52.0
+    pad_r = 18.0
+    pad_t = 16.0
+    pad_b = 26.0
+    plot_w = width - pad_l - pad_r
+    plot_r = width - pad_r
+
+    sog_h = 185.0
+    heel_h = 165.0
+    drift_h = 165.0
+    sog_plot_h = sog_h - pad_t - pad_b
+    heel_plot_h = heel_h - pad_t - 12.0
+    drift_plot_h = drift_h - pad_t - pad_b
+    sog_plot_b = pad_t + sog_plot_h
+    heel_plot_b = pad_t + heel_plot_h
+    drift_plot_b = pad_t + drift_plot_h
+
+    max_el = max(1.0, float(pts[-1].elapsed_sec))
+    min_el = float(pts[0].elapsed_sec)
+    span_el = max(1.0, max_el - min_el)
+
+    def _x_for_el(el: float) -> float:
+        return round(pad_l + ((el - min_el) / span_el) * plot_w, 1)
+
+    # SOG scale (0 .. ceil(max_sog + 0.5))
+    sog_vals = [float(p.sog_kts) for p in pts]
+    sog_max = max(6.0, math.ceil(max(sog_vals) + 0.5))
+    target_spd = getattr(race, "target_speed_kts", None)
+    if target_spd is not None:
+        sog_max = max(sog_max, math.ceil(float(target_spd) + 1.0))
+
+    def _y_sog(v: float) -> float:
+        frac = max(0.0, min(1.0, v / sog_max))
+        return round(sog_plot_b - frac * sog_plot_h, 1)
+
+    sog_step = 2.0 if sog_max <= 10.0 else 3.0
+    sog_y_ticks = []
+    v = 0.0
+    while v <= sog_max + 0.01:
+        sog_y_ticks.append({"y": _y_sog(v), "label": f"{v:.0f}"})
+        v += sog_step
+
+    # Heel & Trim symmetric scale
+    heel_vals = [float(p.heel) for p in pts]
+    trim_vals = [float(p.trim) for p in pts]
+    heel_lim = max(10.0, math.ceil(max(max(abs(x) for x in heel_vals), max(abs(x) for x in trim_vals), 5.0) / 5.0) * 5.0)
+
+    def _y_heel(v: float) -> float:
+        clamped = max(-heel_lim, min(heel_lim, v))
+        frac = (clamped + heel_lim) / (2.0 * heel_lim)
+        return round(heel_plot_b - frac * heel_plot_h, 1)
+
+    heel_y_ticks = [
+        {"y": _y_heel(val), "label": f"{val:+.0f}°" if val != 0 else "0°", "is_zero": val == 0}
+        for val in (-heel_lim, -heel_lim / 2.0, 0.0, heel_lim / 2.0, heel_lim)
+    ]
+
+    # Drift scale (COG - HDG)
+    drift_vals = [float(p.drift_deg) for p in pts if p.drift_deg is not None]
+    drift_lim = max(15.0, min(60.0, math.ceil((max((abs(x) for x in drift_vals), default=15.0) + 2.0) / 5.0) * 5.0))
+
+    def _y_drift(v: float) -> float:
+        clamped = max(-drift_lim, min(drift_lim, v))
+        frac = (clamped + drift_lim) / (2.0 * drift_lim)
+        return round(drift_plot_b - frac * drift_plot_h, 1)
+
+    drift_y_ticks = [
+        {"y": _y_drift(val), "label": f"{val:+.0f}°" if val != 0 else "0°", "is_zero": val == 0}
+        for val in (-drift_lim, -drift_lim / 2.0, 0.0, drift_lim / 2.0, drift_lim)
+    ]
+
+    sog_coords: list[str] = []
+    heel_coords: list[str] = []
+    trim_coords: list[str] = []
+    drift_coords: list[str] = []
+    hover_points: list[dict] = []
+
+    for p in pts:
+        x = _x_for_el(float(p.elapsed_sec))
+        ys = _y_sog(float(p.sog_kts))
+        yh = _y_heel(float(p.heel))
+        yt = _y_heel(float(p.trim))
+        yd = _y_drift(float(p.drift_deg)) if p.drift_deg is not None else None
+
+        sog_coords.append(f"{x},{ys}")
+        heel_coords.append(f"{x},{yh}")
+        trim_coords.append(f"{x},{yt}")
+        if yd is not None:
+            drift_coords.append(f"{x},{yd}")
+
+        hover_points.append(
+            {
+                "x": x,
+                "y_sog": ys,
+                "y_heel": yh,
+                "y_trim": yt,
+                "y_drift": yd,
+                "t": p.local_time_label,
+                "leg": p.leg_label,
+                "sog": round(float(p.sog_kts), 2),
+                "hdg": round(float(p.hdg_true), 1),
+                "cog": round(float(p.cog), 1),
+                "drift": round(float(p.drift_deg), 1) if p.drift_deg is not None else None,
+                "heel": round(float(p.heel), 1),
+                "trim": round(float(p.trim), 2),
+            }
+        )
+
+    first_x = _x_for_el(float(pts[0].elapsed_sec))
+    last_x = _x_for_el(float(pts[-1].elapsed_sec))
+    sog_area_points = f"{first_x},{sog_plot_b} " + " ".join(sog_coords) + f" {last_x},{sog_plot_b}"
+
+    # X-axis time ticks (~6 evenly spaced labels)
+    tick_count = min(7, len(pts))
+    x_ticks = []
+    for k in range(tick_count):
+        idx = int(round(k * (len(pts) - 1) / max(1, tick_count - 1)))
+        p = pts[idx]
+        x_ticks.append({"x": _x_for_el(float(p.elapsed_sec)), "label": p.local_time_label[:5]})
+
+    # Mark rounding vertical guide lines
+    mark_lines = []
+    for rnd in (getattr(race, "mark_roundings", None) or []):
+        el = float(rnd.elapsed_sec)
+        if min_el <= el <= max_el:
+            mark_lines.append({"x": _x_for_el(el), "label": f"M{rnd.mark_id}" if rnd.mark_id.isdigit() else rnd.mark_id})
+
+    points_json = json.dumps(hover_points, separators=(",", ":")).replace("</", "<\\/")
+
+    return {
+        "width": int(width),
+        "pad_l": pad_l,
+        "pad_t": pad_t,
+        "plot_w": plot_w,
+        "plot_r": plot_r,
+        "sog_height": int(sog_h),
+        "sog_plot_h": sog_plot_h,
+        "sog_plot_b": sog_plot_b,
+        "heel_height": int(heel_h),
+        "heel_plot_h": heel_plot_h,
+        "heel_plot_b": heel_plot_b,
+        "drift_height": int(drift_h),
+        "drift_plot_h": drift_plot_h,
+        "drift_plot_b": drift_plot_b,
+        "sog_y_ticks": sog_y_ticks,
+        "heel_y_ticks": heel_y_ticks,
+        "drift_y_ticks": drift_y_ticks,
+        "x_ticks": x_ticks,
+        "mark_lines": mark_lines,
+        "target_speed_y": _y_sog(float(target_spd)) if target_spd is not None else None,
+        "sog_line_points": " ".join(sog_coords),
+        "sog_area_points": sog_area_points,
+        "heel_line_points": " ".join(heel_coords),
+        "trim_line_points": " ".join(trim_coords),
+        "drift_line_points": " ".join(drift_coords),
+        "points_json": points_json,
+    }
+
+
+def render_telemetry_html(
+    briefing: RegattaBriefing,
+    *,
+    default_back_href: str = "index.html",
+    tides_currents_page_href: str | None = None,
+    pre_day_plan_href: str | None = None,
+    regatta_asset_prefix: str = "../",
+    regatta_hub_href: str = "index.html",
+    master_hub_href: str = "../../index.html",
+) -> str:
+    """Render standalone interactive HTML page with GPS track maps, SVG charts, and leg/maneuver tables."""
+    env = _jinja_env()
+    template = env.get_template("telemetry.html.j2")
+    rt = briefing.race_telemetry
+    race_charts = [build_race_telemetry_chart_data(r) for r in (rt.races if rt else [])]
+    return template.render(
+        briefing=briefing,
+        rt=rt,
+        race_charts=race_charts,
+        default_back_href=default_back_href,
+        tides_currents_page_href=tides_currents_page_href,
+        pre_day_plan_href=pre_day_plan_href or None,
+        regatta_asset_prefix=regatta_asset_prefix,
+        regatta_hub_href=regatta_hub_href,
+        master_hub_href=master_hub_href,
+    )
+
+
+def write_telemetry_page(
+    briefing: RegattaBriefing,
+    briefings_dir: Path,
+    *,
+    stem: str,
+    tides_currents_page_href: str | None = None,
+    pre_day_plan_href: str | None = None,
+    regatta_asset_prefix: str = "../",
+    regatta_hub_href: str = "index.html",
+    master_hub_href: str = "../../index.html",
+) -> Path | None:
+    """Write the per-briefing Race Telemetry & Track Analysis standalone HTML page."""
+    if not _has_race_telemetry_content(briefing):
+        return None
+    briefings_dir.mkdir(parents=True, exist_ok=True)
+    tel_path = briefings_dir / telemetry_filename(stem)
+    html = render_telemetry_html(
+        briefing,
+        default_back_href=f"{stem}.html",
+        tides_currents_page_href=tides_currents_page_href,
+        pre_day_plan_href=pre_day_plan_href,
+        regatta_asset_prefix=regatta_asset_prefix,
+        regatta_hub_href=regatta_hub_href,
+        master_hub_href=master_hub_href,
+    )
+    tel_path.write_text(html, encoding="utf-8")
+    return tel_path
+
+
 def render_race_plan_html(
     briefing: RegattaBriefing,
     *,
@@ -2163,6 +2507,7 @@ def render_briefing_html(
     tuning_patterns_page_href: str | None = None,
     race_plan_page_href: str | None = None,
     pre_day_plan_href: str | None = None,
+    telemetry_page_href: str | None = None,
     regatta_asset_prefix: str = "../",
     regatta_hub_href: str = "index.html",
     master_hub_href: str = "../../index.html",
@@ -2199,10 +2544,14 @@ def render_briefing_html(
     eff_rp_href = race_plan_page_href
     if eff_rp_href is None and _has_written_race_plan_content(briefing):
         eff_rp_href = race_plan_filename(stem)
+    eff_tel_href = telemetry_page_href
+    if eff_tel_href is None and _has_race_telemetry_content(briefing):
+        eff_tel_href = telemetry_filename(stem)
     eff_pre_day_href = pre_day_plan_href
     if (
         eff_pre_day_href is None
         and briefing.phase == "end_of_day"
+        and (briefing.boat_name_focus or "").strip()
         and briefing.plan_execution_review
         and briefing.plan_execution_review.source_pre_day_file
     ):
@@ -2223,6 +2572,7 @@ def render_briefing_html(
         tuning_patterns_page_href=eff_tp_href,
         race_plan_page_href=eff_rp_href,
         pre_day_plan_href=eff_pre_day_href or None,
+        telemetry_page_href=eff_tel_href,
         regatta_asset_prefix=regatta_asset_prefix,
         regatta_hub_href=regatta_hub_href,
         master_hub_href=master_hub_href,
@@ -2295,11 +2645,13 @@ def write_briefing_outputs(
     has_tc = _has_tides_currents_tables(briefing)
     has_tp = briefing.phase in ("pre_day", "pre_regatta") and _has_tuning_patterns_content(briefing)
     has_rp = _has_written_race_plan_content(briefing)
+    has_tel = _has_race_telemetry_content(briefing)
 
     forecast_timeline_href: str | None = forecast_timeline_filename(stem) if has_ft else None
     tides_currents_href: str | None = tides_currents_filename(stem) if has_tc else None
     tuning_patterns_href: str | None = tuning_patterns_filename(stem) if has_tp else None
     race_plan_href: str | None = race_plan_filename(stem) if has_rp else None
+    telemetry_href: str | None = telemetry_filename(stem) if has_tel else None
 
     forecast_timeline_path: Path | None = None
     if has_ft:
@@ -2368,6 +2720,7 @@ def write_briefing_outputs(
     pre_day_plan_href = ""
     if (
         briefing.phase == "end_of_day"
+        and (briefing.boat_name_focus or "").strip()
         and briefing.plan_execution_review
         and briefing.plan_execution_review.source_pre_day_file
     ):
@@ -2377,6 +2730,19 @@ def write_briefing_outputs(
             briefings_dir=briefings_dir,
             clean_slug=clean_slug,
             stem=stem,
+        )
+
+    telemetry_path: Path | None = None
+    if has_tel:
+        telemetry_path = write_telemetry_page(
+            briefing,
+            target_dir,
+            stem=stem,
+            tides_currents_page_href=tides_currents_href,
+            pre_day_plan_href=pre_day_plan_href,
+            regatta_asset_prefix=regatta_asset_prefix,
+            regatta_hub_href=regatta_hub_href,
+            master_hub_href=master_hub_href,
         )
 
     json_path.write_text(briefing.model_dump_json(indent=2), encoding="utf-8")
@@ -2395,6 +2761,7 @@ def write_briefing_outputs(
             tuning_patterns_page_href=tuning_patterns_href,
             race_plan_page_href=race_plan_href,
             pre_day_plan_href=pre_day_plan_href,
+            telemetry_page_href=telemetry_href,
             regatta_asset_prefix=regatta_asset_prefix,
             regatta_hub_href=regatta_hub_href,
             master_hub_href=master_hub_href,
@@ -2435,6 +2802,8 @@ def write_briefing_outputs(
         outputs["tuning_patterns_html"] = tuning_patterns_path
     if race_plan_path is not None:
         outputs["race_plan_html"] = race_plan_path
+    if telemetry_path is not None:
+        outputs["telemetry_html"] = telemetry_path
     return outputs
 
 
@@ -2499,16 +2868,55 @@ def _build_hub_item(
     rp_file = race_plan_filename(stem)
     if phase == "pre_day" and (parent_dir / rp_file).exists():
         extra_links.insert(1, ("Written Race Plan", f"{href_prefix}{rp_file}?from={stem}.html"))
+    tel_file = telemetry_filename(stem)
+    if phase == "end_of_day" and (parent_dir / tel_file).exists():
+        extra_links.insert(1, ("Telemetry & Tracks", f"{href_prefix}{tel_file}?from={stem}.html"))
+
+    # Compute deterministic descending sort metadata:
+    # - Most recent race day / date first (Day 2 above Day 1)
+    # - Within the same day, post-race (end_of_day) ALWAYS above pre-race (pre_day)
+    # - Pre-regatta (pre_regatta) ALWAYS at the bottom
+    eff_day = -1
+    if isinstance(day_num, int):
+        eff_day = day_num
+    else:
+        m_day = re.search(r"day_(\d+)", stem, re.IGNORECASE)
+        if m_day:
+            eff_day = int(m_day.group(1))
+
+    date_ord = 0
+    if isinstance(target_date, str) and target_date.strip():
+        try:
+            date_ord = date.fromisoformat(target_date.strip()[:10]).toordinal()
+        except ValueError:
+            date_ord = 0
+
+    is_pre_regatta = 1 if phase == "pre_regatta" else 0
+    phase_rank = {"end_of_day": 0, "pre_day": 1, "pre_regatta": 3}.get(phase, 2)
+    boat_label = (boat_name or parent_dir.name) if include_boat_label and href_prefix else ""
 
     return {
-        "boat_label": (boat_name or parent_dir.name) if include_boat_label and href_prefix else "",
+        "boat_label": boat_label,
         "phase": phase,
         "phase_label": phase_label,
         "title": data.get("headline") or stem,
         "href": f"{href_prefix}{stem}.html",
         "meta": " · ".join(meta_parts),
         "extra_links": extra_links,
+        "_sort_key": (
+            is_pre_regatta,
+            -eff_day if not is_pre_regatta else 0,
+            -date_ord if not is_pre_regatta else 0,
+            phase_rank,
+            boat_label.lower(),
+            stem.lower(),
+        ),
     }
+
+
+def _sort_hub_items(items: list[dict]) -> list[dict]:
+    """Order hub items newest-first (Day N > Day N-1, end_of_day > pre_day, pre_regatta always last)."""
+    return sorted(items, key=lambda it: it.get("_sort_key", (2, 0, 0, 9, "", "")))
 
 
 def write_boat_briefings_hub(
@@ -2535,6 +2943,7 @@ def write_boat_briefings_hub(
         if item is not None:
             items.append(item)
 
+    items = _sort_hub_items(items)
     env = _jinja_env()
     html = env.get_template("hub.html.j2").render(
         title=f"{boat_name} — {regatta_name} Briefings",
@@ -2588,6 +2997,7 @@ def write_regatta_briefings_hub(
         if item is not None:
             items.append(item)
 
+    items = _sort_hub_items(items)
     env = _jinja_env()
     html = env.get_template("hub.html.j2").render(
         title=f"{regatta_name} — Briefings",

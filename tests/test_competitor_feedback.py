@@ -113,13 +113,27 @@ def test_workspace_feedback_files_and_template_discovery():
     assert day2_eod["source_files"] == ["velvet_hammer/day2-feedback-velvethammer.md"]
     assert day2_eod["entries"][0]["race_date"] == "2026-11-22"
 
-    # Day 2 pre_day: Day 1 only
+    # Day 2 pre_day (generic / no boat_name): feedback MUST NOT be shared on generic briefings
+    day2_pre_generic = load_feedback_for_briefing(
+        regatta_dir,
+        phase="pre_day",
+        day_number=2,
+        target_date="2026-11-22",
+        boat_class="J/105",
+    )
+    assert day2_pre_generic["available"] is False
+    assert day2_pre_generic["feedback_excluded"] is True
+    assert day2_pre_generic["feedback_count"] == 0
+    assert day2_pre_generic["source_files"] == []
+
+    # Day 2 pre_day (Velvet Hammer): Day 1 only
     day2_pre = load_feedback_for_briefing(
         regatta_dir,
         phase="pre_day",
         day_number=2,
         target_date="2026-11-22",
         boat_class="J/105",
+        boat_name="Velvet Hammer",
     )
     assert day2_pre["available"] is True
     assert day2_pre["scope"] == "previous_days"
@@ -252,22 +266,23 @@ def test_feedback_frontmatter_date_fallback_class_filter_and_warnings(tmp_path: 
     assert eod_df["source_files"] == ["dragonfly/day2-notes.md"]
     assert eod_df["entries"][0]["boat_name"].lower() == "dragonfly"
 
-    # Fleet-level run (no boat_name): Day 3 pre_day includes all J/105 Day 2 entries (excludes Day 3 & ORC 1)
-    pre_d3 = load_feedback_for_briefing(
-        regatta_dir,
-        phase="pre_day",
-        day_number=3,
-        target_date="2026-11-29",
-        boat_class="J/105",
-    )
-    assert pre_d3["available"] is True
-    assert pre_d3["scope"] == "previous_days"
-    assert set(pre_d3["source_files"]) == {
-        "notes_patriot.md",
-        "2026-11-22-feedback-juggernaut.txt",
-        "dragonfly/day2-notes.md",
-    }
-    assert "day3-feedback-velvethammer.md" not in pre_d3["source_files"]
+    # Generic (no boat_name) runs MUST NEVER receive any boat's feedback — neither pre_day nor end_of_day
+    for generic_phase, generic_day, generic_date in (
+        ("pre_day", 3, "2026-11-29"),
+        ("end_of_day", 2, "2026-11-22"),
+    ):
+        generic_fb = load_feedback_for_briefing(
+            regatta_dir,
+            phase=generic_phase,
+            day_number=generic_day,
+            target_date=generic_date,
+            boat_class="J/105",
+            boat_name=None,
+        )
+        assert generic_fb["available"] is False
+        assert generic_fb["feedback_excluded"] is True
+        assert generic_fb["feedback_count"] == 0
+        assert generic_fb["source_files"] == []
 
 
 def _make_synthesis_draft(phase: str, day_number: int | None, target_date: str | None) -> RegattaBriefingSynthesis:
@@ -450,6 +465,37 @@ def test_agent_competitor_feedback_end_of_day_and_pre_day_causal_flow(tmp_path: 
     assert any("Competitor Feedback (Day 1): day1-feedback-velvethammer.md" in s for s in pre_d3.sources_used)
     assert any("Competitor Feedback (Day 2): day2-feedback-velvethammer.md" in s for s in pre_d3.sources_used)
     assert not any("day3-feedback-velvethammer.md" in s for s in pre_d3.sources_used)
+
+    # 4. Generic regatta briefing (boat_name=None): get_competitor_feedback NOT declared and feedback forced None on BOTH pre_day & end_of_day
+    generic_regatta = RegattaInput(
+        regatta_id="50577",
+        name="2026/2027 AYC Frostbite Series 1",
+        boat_class="J/105",
+        boat_name=None,
+    )
+    for gen_req in (
+        BriefingRequest(phase="pre_day", day_number=3, target_date="2026-11-29", total_race_days=6),
+        BriefingRequest(phase="end_of_day", day_number=2, target_date="2026-11-22", total_race_days=6),
+    ):
+        gen_cap: dict = {"tools": []}
+        gen_draft = _make_synthesis_draft(gen_req.phase, gen_req.day_number, gen_req.target_date)
+        gen_draft.boat_name_focus = None
+
+        class _GenModels:
+            def generate_content(self, *, model, contents, config):
+                for t in config.tools or []:
+                    for fd in t.function_declarations or []:
+                        gen_cap["tools"].append(fd.name)
+                return SimpleNamespace(function_calls=[], candidates=[], text="Research notes.")
+
+            def generate_content_stream(self, *, model, contents, config):
+                yield SimpleNamespace(text=gen_draft.model_dump_json())
+
+        gen_agent = MorningBriefingAgent(model="gemini-3.6-flash", client=SimpleNamespace(models=_GenModels()))
+        gen_br = gen_agent.generate_briefing(generic_regatta, provider, regatta_dir, gen_req, race_days=race_days)
+        assert "get_competitor_feedback" not in gen_cap["tools"]
+        assert gen_br.competitor_feedback is None
+        assert not any("Competitor Feedback" in s for s in gen_br.sources_used)
 
 
 def test_renderer_renders_competitor_feedback_for_end_of_day_and_pre_day(tmp_path: Path):

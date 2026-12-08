@@ -505,6 +505,9 @@
           {% elif briefing.phase == "end_of_day" and pre_day_plan_href %}
           <a href="{{ pre_day_plan_href }}"><strong>Morning Race Plan</strong></a> &middot;
           {% endif %}
+          {% if briefing.phase == "end_of_day" and telemetry_page_href %}
+          <a href="{{ telemetry_page_href }}?from={{ stem }}.html"><strong>Telemetry &amp; Tracks</strong></a> &middot;
+          {% endif %}
           {% if briefing.phase == "pre_day" and course_page_href %}
           <a href="{{ course_page_href }}?from={{ boat_subpath_prefix | default('') }}{{ stem }}.html"><strong>Course, Marks &amp; Diagrams (Page 2)</strong></a> &middot;
           {% endif %}
@@ -566,7 +569,7 @@
     </section>
     {% endmacro %}
 
-    {% if (briefing.phase == "pre_day" and (course_page_href or race_plan_page_href)) or (briefing.phase == "end_of_day" and pre_day_plan_href) or forecast_timeline_page_href or tides_currents_page_href or quick_tune_page_href or tuning_patterns_page_href %}
+    {% if (briefing.phase == "pre_day" and (course_page_href or race_plan_page_href)) or (briefing.phase == "end_of_day" and (pre_day_plan_href or telemetry_page_href)) or forecast_timeline_page_href or tides_currents_page_href or quick_tune_page_href or tuning_patterns_page_href %}
     <nav class="page-tabs" aria-label="Briefing Detail &amp; Reference Pages">
       <div class="page-tabs-group">
         <span class="page-tab active" aria-current="page">Page 1: {% if briefing.phase == "pre_regatta" %}Pre-Regatta Briefing{% elif briefing.phase == "end_of_day" %}End-of-Day Recap{% else %}Race Day Briefing{% endif %}</span>
@@ -574,6 +577,9 @@
         <a class="page-tab" href="{{ race_plan_page_href }}?from={{ stem }}.html">Written Race Plan &rarr;</a>
         {% elif briefing.phase == "end_of_day" and pre_day_plan_href %}
         <a class="page-tab" href="{{ pre_day_plan_href }}">Morning Written Race Plan &rarr;</a>
+        {% endif %}
+        {% if briefing.phase == "end_of_day" and telemetry_page_href %}
+        <a class="page-tab" href="{{ telemetry_page_href }}?from={{ stem }}.html">Telemetry &amp; Track Analysis &rarr;</a>
         {% endif %}
         {% if forecast_timeline_page_href %}
         <a class="page-tab" href="{{ forecast_timeline_page_href }}?from={{ stem }}.html">{% if briefing.weather_briefing and briefing.weather_briefing.timeline_resolution == "1h" %}1-Hour Forecast Timeline{% else %}15-Min Forecast Timeline{% endif %} &rarr;</a>
@@ -714,7 +720,7 @@
       </div>
       {% endif %}
 
-      {% if briefing.competitor_feedback and briefing.competitor_feedback.submissions_count %}
+      {% if briefing.boat_name_focus and briefing.competitor_feedback and briefing.competitor_feedback.submissions_count %}
       {% set cf_stat = briefing.competitor_feedback %}
       <div class="stat-card">
         <div class="stat-label">{% if briefing.phase == "pre_day" %}Prior-Day Feedback{% else %}Competitor Feedback{% endif %}</div>
@@ -1563,7 +1569,7 @@
     {% endmacro %}
 
     {% macro render_plan_execution_review(briefing) %}
-    {% if briefing.phase == "end_of_day" and briefing.plan_execution_review %}
+    {% if briefing.phase == "end_of_day" and briefing.boat_name_focus and briefing.plan_execution_review %}
     {% set rev = briefing.plan_execution_review %}
     {% if rev.overall_execution_summary or rev.start_execution or rev.beat_execution or rev.run_execution or rev.process_goal_checks or rev.carry_forward_focus %}
     <section class="card" id="plan-execution-review">
@@ -1718,11 +1724,117 @@
     </section>
     {% endmacro %}
 
+    {% macro render_race_telemetry_summary(briefing) %}
+    {% if briefing.phase == "end_of_day" and briefing.race_telemetry and briefing.race_telemetry.races %}
+    {% set rt = briefing.race_telemetry %}
+    <section class="card" id="race-telemetry">
+      <h2>On-Water Race Telemetry Summary ({{ rt.source_system }})</h2>
+      <div class="stats-grid" style="margin-bottom: 0.85rem;">
+        <div class="stat">
+          <div class="stat-label">Races Tracked</div>
+          <div class="stat-value">{{ rt.races | length }} <span style="font-size:0.82rem;font-weight:500;color:var(--muted);">({{ rt.active_racing_min }} min)</span></div>
+        </div>
+        <div class="stat">
+          <div class="stat-label">Racing Distance</div>
+          <div class="stat-value">{{ "%.2f"|format(rt.racing_distance_nm) }} nm</div>
+        </div>
+        <div class="stat">
+          <div class="stat-label">Avg / Peak SOG</div>
+          <div class="stat-value">{{ "%.2f"|format(rt.overall_avg_sog_kts) }} / {{ "%.1f"|format(rt.overall_max_sog_kts) }} kt</div>
+        </div>
+        <div class="stat">
+          <div class="stat-label">Tacks &amp; Gybes</div>
+          <div class="stat-value">{{ rt.total_maneuvers }}{% if rt.avg_tack_speed_loss_kts is not none %} <span style="font-size:0.82rem;font-weight:500;color:var(--muted);">(&minus;{{ "%.2f"|format(rt.avg_tack_speed_loss_kts) }} kt)</span>{% endif %}</div>
+        </div>
+        {% if rt.peak_abs_drift_deg is not none %}
+        <div class="stat">
+          <div class="stat-label">Peak Drift (COG&minus;HDG)</div>
+          <div class="stat-value">{{ "%.1f"|format(rt.peak_abs_drift_deg) }}&deg;</div>
+        </div>
+        {% endif %}
+      </div>
+
+      {% if rt.headline_summary %}
+      <p>{{ rt.headline_summary }}</p>
+      {% endif %}
+
+      {% if rt.execution_highlights or rt.coaching_observations %}
+      <div class="logistics-grid" style="margin: 0.75rem 0;">
+        {% if rt.execution_highlights %}
+        <div class="logistics-box">
+          <h3>Confirmed by Telemetry</h3>
+          <ul>
+            {% for h in rt.execution_highlights %}
+            <li>{{ h }}</li>
+            {% endfor %}
+          </ul>
+        </div>
+        {% endif %}
+        {% if rt.coaching_observations %}
+        <div class="logistics-box">
+          <h3>Quantified Coaching Focus</h3>
+          <ul>
+            {% for o in rt.coaching_observations %}
+            <li>{{ o }}</li>
+            {% endfor %}
+          </ul>
+        </div>
+        {% endif %}
+      </div>
+      {% endif %}
+
+      <div style="overflow-x: auto; margin: 0.7rem 0;">
+        <table>
+          <thead>
+            <tr>
+              <th>Race</th>
+              <th>Course</th>
+              <th>Window</th>
+              <th>Dur</th>
+              <th>Distance</th>
+              <th>Avg / Peak SOG</th>
+              <th>Avg |Heel|</th>
+              <th>Med |Drift|</th>
+              <th>Maneuvers</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for r in rt.races %}
+            <tr>
+              <td><strong>{{ r.race_label }}</strong></td>
+              <td>{{ r.course_name or "&mdash;" }}{% if r.marks_sequence %} <span style="color:var(--muted);font-size:0.82rem;">({{ r.marks_sequence | join("&rarr;") | safe }})</span>{% endif %}</td>
+              <td>{{ r.start_local_label[:5] }}&ndash;{{ r.finish_local_label[:5] }}</td>
+              <td>{{ "%.1f"|format(r.duration_sec / 60.0) }}m</td>
+              <td>{{ "%.2f"|format(r.distance_sailed_nm) }} nm{% if r.distance_ratio %} <span style="color:var(--muted);font-size:0.82rem;">({{ "%.2f"|format(r.distance_ratio) }}x)</span>{% endif %}</td>
+              <td>{{ "%.2f"|format(r.avg_sog_kts) }} / <strong>{{ "%.1f"|format(r.max_sog_kts) }}</strong> kt</td>
+              <td>{{ "%.1f"|format(r.avg_abs_heel_deg) }}&deg;</td>
+              <td>{% if r.median_abs_drift_deg is not none %}{{ "%.1f"|format(r.median_abs_drift_deg) }}&deg;{% else %}&mdash;{% endif %}</td>
+              <td>{{ r.tacks_count }}T / {{ r.gybes_count }}G</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+
+      {% if telemetry_page_href %}
+      <div class="page-tabs" style="margin-top: 0.8rem; margin-bottom: 0;">
+        <span style="font-size: 0.88rem; color: var(--muted);">
+          GPS Track Maps &middot; Interactive SOG / Heel / Drift Charts &middot; Leg Splits &middot; Maneuver Log
+          {% if rt.dock_breaks %} &middot; {{ rt.dock_breaks | length }} break(s) excluded{% endif %}
+        </span>
+        <a class="page-tab" href="{{ telemetry_page_href }}?from={{ stem }}.html">Open Telemetry &amp; Track Analysis &rarr;</a>
+      </div>
+      {% endif %}
+    </section>
+    {% endif %}
+    {% endmacro %}
+
     {% if briefing.phase == "end_of_day" %}
       {# Post-race section order (Race Day Summary rendered first below top page-tabs):
          1. Race Day Summary (rendered directly below top page-tabs)
          2. Standings & Race Results Recap
          3. Plan Execution Review (measuring the day against Day N's morning written race plan)
+         3b. On-Water Race Telemetry Summary (Vakaros GPS/IMU metrics + link to detailed track/chart page)
          4. Competitor Feedback & On-Water Debrief
          5. Competitor Debrief Notes
          6. Next-Day Preview & Lookahead (+ optional Weather/Tide lookaheads)
@@ -1731,7 +1843,8 @@
          9. Multi-Day Racing Schedule #}
       {{ render_standings_recap(briefing) }}
       {{ render_plan_execution_review(briefing) }}
-      {% if briefing.competitor_feedback %}
+      {{ render_race_telemetry_summary(briefing) }}
+      {% if briefing.boat_name_focus and briefing.competitor_feedback %}
       {{ render_competitor_feedback(briefing.competitor_feedback, briefing.phase, include_notes=false) }}
       {{ render_competitor_debrief_notes_section(briefing.competitor_feedback) }}
       {% endif %}
@@ -1761,7 +1874,7 @@
       {{ render_boat_setup(briefing) }}
       {{ render_strategic_considerations(briefing) }}
       {{ render_previous_day_summary(briefing) }}
-      {% if briefing.competitor_feedback %}
+      {% if briefing.boat_name_focus and briefing.competitor_feedback %}
       {{ render_competitor_feedback(briefing.competitor_feedback, briefing.phase, include_notes=true) }}
       {% endif %}
       {{ render_action_checklist(briefing, stem) }}
