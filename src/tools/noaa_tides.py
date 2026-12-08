@@ -12,15 +12,21 @@ from zoneinfo import ZoneInfo
 import httpx
 
 from src.models.briefing import (
+    CourseAreaSpec,
     CurrentStationPredictions,
     CurrentTurnEvent,
     HourlyCurrentPoint,
     LiveCurrentObservation,
+    ModeledCurrentFieldSummary,
     NOAAStationInfo,
     TidalCurrentBriefing,
     TideEvent,
 )
-from src.weather.base import safe_zoneinfo
+def _safe_zoneinfo(tz_name: str | None) -> ZoneInfo:
+    try:
+        return ZoneInfo((tz_name or "America/New_York").strip() or "America/New_York")
+    except Exception:
+        return ZoneInfo("America/New_York")
 
 NOAA_STATIONS_API_URL = "https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi/stations.json"
 NOAA_DATAGETTER_URL = "https://api.tidesandcurrents.noaa.gov/api/prod/datagetter"
@@ -558,6 +564,126 @@ def _fetch_live_ports_nowcast(
     )
 
 
+def _fetch_tide_6min_3day(
+    client: httpx.Client,
+    station: NOAAStationInfo,
+    target_d: date,
+    tz: ZoneInfo,
+    race_midnight: datetime,
+    warnings: list[str],
+) -> Any:
+    """Fetch 3-day (D-1..D+1) 6-minute metric NOAA tide predictions for centered rate forcing."""
+    import numpy as np
+    from src.tools.current_model import TideForcingSeries
+
+    begin_str = (target_d - timedelta(days=1)).strftime("%Y%m%d")
+    end_str = (target_d + timedelta(days=1)).strftime("%Y%m%d")
+    payload, err = _query_datagetter(
+        client,
+        {
+            "station": station.station_id,
+            "product": "predictions",
+            "datum": "MLLW",
+            "interval": "6",
+            "units": "metric",
+            "begin_date": begin_str,
+            "end_date": end_str,
+        },
+    )
+    if err:
+        warnings.append(f"6-minute tide forcing unavailable for bathymetry model: {err}")
+        return None
+
+    preds = (payload or {}).get("predictions") or []
+    mins: list[float] = []
+    levs: list[float] = []
+    for row in preds:
+        if not isinstance(row, dict):
+            continue
+        dt = _parse_noaa_local_timestamp(str(row.get("t") or ""), tz)
+        v = _safe_float(row.get("v"))
+        if dt is None or v is None:
+            continue
+        mins.append((dt - race_midnight).total_seconds() / 60.0)
+        levs.append(v)
+
+    if len(mins) < 10:
+        return None
+
+    order = np.argsort(mins)
+    m_arr = np.asarray(mins, dtype=np.float64)[order]
+    l_arr = np.asarray(levs, dtype=np.float64)[order]
+    series = TideForcingSeries(minutes=m_arr, levels_m=l_arr, max_rate_mps=0.0)
+    max_r = 0.0
+    for m in range(0, 1440, 6):
+        max_r = max(max_r, abs(series.rate_at(float(m))))
+    series.max_rate_mps = max_r
+    return series
+
+
+def _fetch_bay_current_3day(
+    client: httpx.Client,
+    station: NOAAStationInfo,
+    target_d: date,
+    tz: ZoneInfo,
+    race_midnight: datetime,
+    warnings: list[str],
+) -> Any:
+    """Fetch 3-day (D-1..D+1) max/slack NOAA current predictions for open-boundary blending."""
+    from src.tools.current_model import BayCurrentForcingSeries
+
+    begin_str = (target_d - timedelta(days=1)).strftime("%Y%m%d")
+    end_str = (target_d + timedelta(days=1)).strftime("%Y%m%d")
+    params: dict[str, str] = {
+        "station": station.station_id,
+        "product": "currents_predictions",
+        "interval": "max_slack",
+        "begin_date": begin_str,
+        "end_date": end_str,
+    }
+    if station.currbin is not None:
+        params["bin"] = str(station.currbin)
+
+    payload, err = _query_datagetter(client, params)
+    if err and "bin" in params and "bin" in err.lower():
+        fallback = {k: v for k, v in params.items() if k != "bin"}
+        payload, err = _query_datagetter(client, fallback)
+    if err:
+        warnings.append(f"3-day Bay current forcing unavailable for bathymetry model: {err}")
+        return None
+
+    rows = _extract_cp_rows(payload)
+    events: list[tuple[float, float]] = []
+    flood_dir: float | None = None
+    ebb_dir: float | None = None
+    for row in rows:
+        dt = _parse_noaa_local_timestamp(str(row.get("Time") or row.get("t") or ""), tz)
+        if dt is None:
+            continue
+        v = _safe_float(row.get("Velocity_Major") if "Velocity_Major" in row else row.get("v"))
+        if v is None:
+            v = 0.0
+        if flood_dir is None:
+            mf = _safe_float(row.get("meanFloodDir"))
+            if mf is not None:
+                flood_dir = mf % 360.0
+        if ebb_dir is None:
+            me = _safe_float(row.get("meanEbbDir"))
+            if me is not None:
+                ebb_dir = me % 360.0
+        events.append(((dt - race_midnight).total_seconds() / 60.0, float(v)))
+
+    if len(events) < 2:
+        return None
+    events.sort(key=lambda pair: pair[0])
+    return BayCurrentForcingSeries(
+        event_minutes=[p[0] for p in events],
+        event_signed_kts=[p[1] for p in events],
+        flood_dir_deg=flood_dir if flood_dir is not None else 0.0,
+        ebb_dir_deg=ebb_dir if ebb_dir is not None else 180.0,
+    )
+
+
 def get_tidal_current_brief(
     lat: float,
     lon: float,
@@ -571,6 +697,10 @@ def get_tidal_current_brief(
     refresh_cache: bool = False,
     as_of: datetime | None = None,
     local_current_threshold_nm: float = LOCAL_CURRENT_MAX_DISTANCE_NM,
+    course_area: CourseAreaSpec | None = None,
+    images_dir: Path | None = None,
+    enable_bathymetry_model: bool = False,
+    dem_cache_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Fetch deterministic NOAA CO-OPS tides, current predictions, and live PORTS nowcast.
 
@@ -578,7 +708,7 @@ def get_tidal_current_brief(
     Gracefully handles NOAA API errors, network timeouts, and Subordinate vs. Reference
     station rules without raising into the agent loop.
     """
-    tz = safe_zoneinfo(timezone_name)
+    tz = _safe_zoneinfo(timezone_name)
     now_local = (as_of.astimezone(tz) if as_of is not None else datetime.now(tz))
     warnings: list[str] = []
 
@@ -704,9 +834,89 @@ def get_tidal_current_brief(
             else None
         )
         has_local_curr = any(cs.is_local_to_course for cs in current_station_preds)
-        tactical_weighting: Literal["current_and_tide", "tide_primary_current_summary"] = (
-            "current_and_tide" if has_local_curr else "tide_primary_current_summary"
-        )
+
+        # 3b. Optional 2D bathymetry spatial current model (enabled for boat-specific briefings)
+        modeled_summary: ModeledCurrentFieldSummary | None = None
+        if enable_bathymetry_model:
+            try:
+                from src.render.current_map_renderer import render_race_window_current_snapshots
+                from src.tools.course_area import _compute_padded_bbox
+                from src.tools.current_model import evaluate_race_window_currents
+
+                eff_area = course_area
+                if eff_area is None:
+                    min_lo, min_la, max_lo, max_la = _compute_padded_bbox([], q_lat, q_lon)
+                    eff_area = CourseAreaSpec(
+                        area_name=f"Racing Area ({q_lat:.3f}, {q_lon:.3f})",
+                        min_lat=min_la,
+                        max_lat=max_la,
+                        min_lon=min_lo,
+                        max_lon=max_lo,
+                        bbox_source="venue_fallback",
+                    )
+
+                race_midnight = datetime.combine(target_d, time(0, 0), tzinfo=tz)
+                tide_forcing = (
+                    _fetch_tide_6min_3day(client, nearest_tide, target_d, tz, race_midnight, warnings)
+                    if nearest_tide is not None
+                    else None
+                )
+                primary_bay_st = nearest_currents[0] if nearest_currents else None
+                bay_forcing = (
+                    _fetch_bay_current_3day(client, primary_bay_st, target_d, tz, race_midnight, warnings)
+                    if primary_bay_st is not None
+                    else None
+                )
+
+                if tide_forcing is not None or bay_forcing is not None:
+                    eval_res = evaluate_race_window_currents(
+                        eff_area,
+                        race_date_midnight=race_midnight,
+                        window_start_dt=window_start_dt,
+                        window_end_dt=window_end_dt,
+                        tide_series=tide_forcing,
+                        bay_series=bay_forcing,
+                        tide_station_id=nearest_tide.station_id if nearest_tide else "",
+                        bay_station_id=primary_bay_st.station_id if primary_bay_st else "",
+                        bay_station_lat_lon=(
+                            (primary_bay_st.latitude, primary_bay_st.longitude)
+                            if primary_bay_st is not None
+                            else None
+                        ),
+                        cache_dir=dem_cache_dir,
+                        http_client=client,
+                        as_of=now_local,
+                    )
+                    if eval_res is not None:
+                        if images_dir is not None:
+                            try:
+                                eval_res.summary.snapshot_images = render_race_window_current_snapshots(
+                                    eval_res,
+                                    eff_area,
+                                    target_d.isoformat(),
+                                    images_dir,
+                                )
+                            except Exception as exc:
+                                eval_res.summary.warnings.append(f"Current map snapshot rendering failed: {exc}")
+                        modeled_summary = eval_res.summary
+                        warnings.extend(modeled_summary.warnings)
+                else:
+                    warnings.append("Bathymetry current model skipped: neither 6-minute tides nor regional currents available.")
+            except Exception as exc:
+                warnings.append(f"Bathymetry current model failed; falling back to NOAA station mode: {exc}")
+                modeled_summary = None
+
+        tactical_weighting: Literal[
+            "current_and_tide",
+            "bathymetry_modeled_current",
+            "tide_primary_current_summary",
+        ]
+        if has_local_curr:
+            tactical_weighting = "current_and_tide"
+        elif modeled_summary is not None:
+            tactical_weighting = "bathymetry_modeled_current"
+        else:
+            tactical_weighting = "tide_primary_current_summary"
 
         # 4. Fetch Live PORTS Nowcast ONLY if within 15 nm AND race_date is today
         live_nowcast: LiveCurrentObservation | None = None
@@ -731,6 +941,7 @@ def get_tidal_current_brief(
             has_local_current_station=has_local_curr,
             nearest_current_distance_nm=nearest_curr_dist,
             tactical_weighting=tactical_weighting,
+            modeled_currents=modeled_summary,
             live_nowcast=live_nowcast,
             tactical_analysis=None,
             warnings=warnings,

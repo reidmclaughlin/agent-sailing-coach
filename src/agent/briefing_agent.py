@@ -48,6 +48,7 @@ from src.tools.boats import (
     resolve_tuning_guide_pdf_path,
 )
 from src.tools.coordinates import extract_coordinates_from_text, geocode_venue
+from src.tools.course_area import resolve_course_area
 from src.tools.documents import extract_course_diagram_images
 from src.tools.feedback import load_feedback_for_briefing
 from src.tools.fleet import filter_fleet_entries_for_briefing
@@ -635,10 +636,17 @@ def _derive_tidal_window_hhmm(
     first_warning_time: str | None,
     timezone_name: str = "America/New_York",
 ) -> tuple[str, str]:
-    """Return local (window_start, window_end) HH:MM strings, defaulting to 09:00-16:30."""
+    """Return local (window_start, window_end) HH:MM strings anchored at first warning (warning..+4h),
+    defaulting to 09:00-16:30 when warning time is unknown."""
     if race_date and first_warning_time:
         try:
-            w_start, w_end, warn_dt = parse_race_window(race_date, timezone_name, first_warning_time)
+            w_start, w_end, warn_dt = parse_race_window(
+                race_date,
+                timezone_name,
+                first_warning_time,
+                hours_before=0,
+                hours_after=4,
+            )
             if warn_dt is not None:
                 return w_start.strftime("%H:%M"), w_end.strftime("%H:%M")
         except Exception:
@@ -943,6 +951,7 @@ class BriefingToolContext:
         self.tool_calls_log: list[dict[str, Any]] = []
         self._doc_coordinates: list[CoordinateMatch] = []
         self._resolved_coords: tuple[float, float] | None = None
+        self._resolved_venue_city: str = ""
         self._course_diagrams: list[CourseDiagramRef] = []
         self._weather_briefing: WeatherBriefing | None = None
         self._weather_attempted = False
@@ -1201,6 +1210,8 @@ class BriefingToolContext:
             venue = geocode_venue(venue_query, cache_path=cache_path)
         if venue.coordinate_source == "geocoded" and venue.latitude is not None and venue.longitude is not None:
             self._resolved_coords = (venue.latitude, venue.longitude)
+            # Keep a clean short query/city string rather than Nominatim's full street/county/ZIP display_name
+            self._resolved_venue_city = venue_query.strip() or venue.city_region
             self._add_source(f"OpenStreetMap Nominatim geocode: {venue_query}")
         else:
             self._add_warning(
@@ -1319,27 +1330,71 @@ class BriefingToolContext:
             self._add_warning(msg)
             return {"available": False, "warnings": [msg]}
 
+        is_boat_briefing = bool((self.regatta.boat_name or "").strip())
+        course_area = None
+        if is_boat_briefing:
+            with self.progress.status(
+                f"Tool resolve_course_area ({self.regatta.boat_name} @ {float(lat):.4f}, {float(lon):.4f})..."
+            ):
+                try:
+                    course_area = resolve_course_area(
+                        float(lat),
+                        float(lon),
+                        regatta_dir=self.regatta_dir,
+                        regatta_slug=self.regatta.slug,
+                        area_name=self.regatta.name,
+                        city_region=self._resolved_venue_city,
+                        boat_class_focus=self.regatta.boat_class,
+                        as_of=self.as_of,
+                    )
+                except Exception as exc:
+                    self._add_warning(f"Course area resolution failed; continuing without bathymetry model: {exc}")
+                    course_area = None
+
         with self.progress.status(
             f"Tool get_tidal_current_brief ({eff_date or 'today'} @ {float(lat):.4f}, {float(lon):.4f})..."
         ):
             try:
-                raw_payload = self.tide_fetcher(
-                    float(lat),
-                    float(lon),
-                    eff_date,
-                    eff_start,
-                    eff_end,
-                    as_of=self.as_of,
-                )
+                if is_boat_briefing:
+                    raw_payload = self.tide_fetcher(
+                        float(lat),
+                        float(lon),
+                        eff_date,
+                        eff_start,
+                        eff_end,
+                        as_of=self.as_of,
+                        course_area=course_area,
+                        images_dir=self.regatta_dir / "images",
+                        enable_bathymetry_model=True,
+                    )
+                else:
+                    raw_payload = self.tide_fetcher(
+                        float(lat),
+                        float(lon),
+                        eff_date,
+                        eff_start,
+                        eff_end,
+                        as_of=self.as_of,
+                    )
             except TypeError:
-                # Support custom callables matching the 5-argument signature without as_of
-                raw_payload = self.tide_fetcher(
-                    float(lat),
-                    float(lon),
-                    eff_date,
-                    eff_start,
-                    eff_end,
-                )
+                try:
+                    raw_payload = self.tide_fetcher(
+                        float(lat),
+                        float(lon),
+                        eff_date,
+                        eff_start,
+                        eff_end,
+                        as_of=self.as_of,
+                    )
+                except TypeError:
+                    # Support custom callables matching the 5-argument signature without as_of
+                    raw_payload = self.tide_fetcher(
+                        float(lat),
+                        float(lon),
+                        eff_date,
+                        eff_start,
+                        eff_end,
+                    )
             except Exception as exc:
                 msg = f"NOAA tide/current retrieval failed: {exc}"
                 self._add_warning(msg)
@@ -1366,6 +1421,12 @@ class BriefingToolContext:
             if tidal.live_nowcast:
                 st_labels.append(f"PORTS {tidal.live_nowcast.station.station_id}")
             self._add_source(f"NOAA CO-OPS Tides & Currents ({tidal.race_date}): " + ", ".join(st_labels))
+            if tidal.modeled_currents is not None:
+                mc = tidal.modeled_currents
+                self._add_source(
+                    f"Bathymetry 2D Current Model ({mc.dem_source}, {mc.regime}, "
+                    f"{len(mc.spot_currents)} spots, unvalidated estimate)"
+                )
 
         return raw_payload
 
@@ -2213,7 +2274,49 @@ class MorningBriefingAgent:
         stage2_tidal_clause = ""
         if ctx._tidal_current_briefing is not None:
             tb = ctx._tidal_current_briefing
-            if tb.tactical_weighting == "tide_primary_current_summary":
+            if tb.tactical_weighting == "bathymetry_modeled_current" and tb.modeled_currents is not None:
+                mc = tb.modeled_currents
+                nearest_str = (
+                    f"{tb.nearest_current_distance_nm:.2f} nm"
+                    if tb.nearest_current_distance_nm is not None
+                    else "unavailable"
+                )
+                spot_lines = []
+                for sp in mc.spot_currents[:8]:
+                    s_parts = [
+                        f"{s.slot}={s.speed_kts:.2f}kt@{s.set_deg:.0f}°T({s.set_cardinal})"
+                        if s.set_deg is not None
+                        else f"{s.slot}=slack"
+                        for s in sp.samples
+                    ]
+                    spot_lines.append(
+                        f"    * {sp.name} ({sp.depth_m:.1f} m / {sp.depth_ft:.0f} ft, lag ~{sp.turn_lag_min:.0f}m): "
+                        + ", ".join(s_parts)
+                        + f" | peak {sp.peak_speed_kts:.2f} kt @ {sp.peak_time_label}"
+                    )
+                spots_block = "\n".join(spot_lines)
+                stage2_tidal_clause = (
+                    f"- TACTICAL TIDE & CURRENT BRIEF RULE — BATHYMETRY-MODELED CURRENT MODE (Race Date: {tb.race_date}, "
+                    f"Window: {tb.window_start_hhmm}–{tb.window_end_hhmm}): Nearest NOAA current station is {nearest_str} away "
+                    f"(> {tb.current_proximity_threshold_nm:.2f} nm), so a boat-specific 2D bathymetry hydraulic model "
+                    f"({mc.dem_source}, regime={mc.regime}, grid ~{mc.grid_resolution_m:.0f} m, deep-channel lag {mc.deep_channel_lag_min:.0f} min) "
+                    f"was solved over the racing area using NOAA 6-minute tides ({mc.tide_station_id}) and regional Bay forcing ({mc.bay_current_station_id}).\n"
+                    f"  * Modeled Relief Summary: Deep channel avg {mc.deep_channel_mean_kts:.2f} kt vs. shallow nearshore avg "
+                    f"{mc.shallow_mean_kts:.2f} kt (~{mc.shoreline_relief_pct:.0f}% shallow current relief; deep channel turns ~{mc.turn_lag_spread_min:.0f} min later than shallows).\n"
+                    f"  * Modeled Mark/Zone Vectors:\n{spots_block}\n"
+                    "  * FORMATTING STYLE (CRITICAL FOR READABILITY): Write EACH of the four fields below as 3–4 short, scannable bullet lines separated by '\\n'. "
+                    "Start every bullet with a short bold lead-in label followed by a colon (e.g., '- **12:00–13:30 (Ebb):** ...', '- **Race 1 (Ebb SE):** ...', '- **Harbor Start (1SC):** ...', '- **Drift Check:** ...'). "
+                    "Keep every bullet to ONE crisp sentence (<= 22 words). Summarize speed ranges and key marks only—do NOT dump full mark-by-mark parenthetical lists (the mark table and hourly maps are on the Details page). "
+                    "State the unvalidated model estimate / pre-start drift check caveat concisely once rather than repeating boilerplate across all four boxes.\n"
+                    "  Populate `tidal_tactical_analysis` into these EXACT four fields:\n"
+                    f"  1. `race_window_timeline`: 3–4 chronological time-block bullets covering NOAA Tide High/Low turns, modeled flood/ebb ranges, and shallow-vs-channel turn lag (~{mc.turn_lag_spread_min:.0f} min) during {tb.window_start_hhmm}–{tb.window_end_hhmm}.\n"
+                    "  2. `starting_strategy_and_line_bias`: 3 concise bullets covering candidate starting zones (citing SI marks), wind-vs-current line bias / OCS vs. sag-back risk, and a pre-start drift check.\n"
+                    "  3. `upwind_downwind_relief_strategy`: 3 concise bullets contrasting shallow shoreline relief "
+                    f"(~{mc.shoreline_relief_pct:.0f}% slower) against adverse current vs. deep-channel conveyor boost on favorable legs and mid-race turn timing.\n"
+                    "  4. `observed_vs_predicted_anomaly`: 2–3 concise bullets covering NOAA tide & distant regional station context, live PORTS (if available), and a brief model-estimate / wind-runoff verification note.\n"
+                    "  (Authoritative NOAA tables, modeled mark currents, and hourly map snapshots are attached deterministically in Python — map visuals live on the Tides & Currents Details page.)\n"
+                )
+            elif tb.tactical_weighting == "tide_primary_current_summary":
                 nearest_str = (
                     f"{tb.nearest_current_distance_nm:.2f} nm"
                     if tb.nearest_current_distance_nm is not None
@@ -2227,7 +2330,10 @@ class MorningBriefingAgent:
                     "(MLLW heights, rising vs. falling stage, High/Low turn & slack timing, water depth/shoaling), "
                     "and ONLY SUMMARIZE the distant current station(s) and their POTENTIAL regional impact (always "
                     "citing station distance in nm and recommending an on-water pre-start drift check instead of "
-                    "over-relying on distant current numbers). Populate `tidal_tactical_analysis` into these EXACT four fields:\n"
+                    "over-relying on distant current numbers). Format EACH of the four fields below as 2–4 short, scannable "
+                    "bullet lines separated by '\\n', starting each bullet with a bold lead-in label followed by a colon "
+                    "(e.g., '- **12:00–14:00 (Ebb):** ...', '- **Drift Check:** ...') and keeping each bullet to ONE crisp sentence (<= 22 words). "
+                    "Populate `tidal_tactical_analysis` into these EXACT four fields:\n"
                     f"  1. `race_window_timeline`: Lead chronologically with Tide High/Low turns, MLLW heights, and "
                     f"rising/falling stages during {tb.window_start_hhmm}–{tb.window_end_hhmm}; follow with a concise "
                     f"1–2 sentence summary of the distant current station(s) ({nearest_str} away) as approximate regional context.\n"
@@ -2264,8 +2370,9 @@ class MorningBriefingAgent:
                     f"- TACTICAL TIDE & CURRENT BRIEF RULE — LOCAL CURRENT + TIDE MODE (Race Date: {tb.race_date}, Window: "
                     f"{tb.window_start_hhmm}–{tb.window_end_hhmm}; local current station(s) <= "
                     f"{tb.current_proximity_threshold_nm:.2f} nm: {local_ids}):{secondary_note} "
-                    "Populate `tidal_tactical_analysis` with a concise, actionable Tactical Tide & Current Brief "
-                    "structured into these EXACT four fields:\n"
+                    "Populate `tidal_tactical_analysis` with a concise, actionable Tactical Tide & Current Brief—format EACH "
+                    "of the four fields below as 2–4 short bullet lines separated by '\\n' with a bold lead-in label followed by a colon "
+                    "(e.g., '- **12:00–14:00 (Flood):** ...', '- **Pin vs. Boat:** ...'), ONE crisp sentence (<= 22 words) per bullet:\n"
                     f"  1. `race_window_timeline`: Chronological summary of tide turns, slack-water windows, and peak "
                     f"flood/ebb velocities (in knots and °T) occurring during {tb.window_start_hhmm}–{tb.window_end_hhmm}.\n"
                     "  2. `starting_strategy_and_line_bias`: Cross-reference current set/drift against the forecast wind "
