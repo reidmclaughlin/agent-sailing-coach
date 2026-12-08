@@ -211,6 +211,55 @@ def resolve_explicit_request(
     )
 
 
+def validate_briefing_request(
+    req: BriefingRequest,
+    race_days: list[RaceDaySchedule],
+    *,
+    as_of: datetime | None = None,
+) -> str | None:
+    """Validate an explicit briefing request against a regatta's schedule and current date.
+
+    Returns `None` when valid, or a human-readable skip reason when the request does not apply
+    to this regatta (e.g., Day 3 requested on a 2-day regatta, unscheduled date, or an
+    `end_of_day` recap requested before a future race day has occurred).
+    """
+    if req.phase == "pre_regatta":
+        return None
+
+    ordered = _sorted_race_days(race_days)
+    if not ordered:
+        return None
+
+    scheduled_day_nums = {rd.day_number for _, rd in ordered}
+    scheduled_dates = {d for d, _ in ordered}
+    first_date, first_rd = ordered[0]
+    last_date, last_rd = ordered[-1]
+
+    if req.day_number is not None and req.day_number not in scheduled_day_nums:
+        return (
+            f"Day {req.day_number} is not scheduled for this regatta "
+            f"(scheduled race days: 1–{len(ordered)}, {first_rd.date} to {last_rd.date})."
+        )
+
+    if req.target_date:
+        t_date = _parse_iso_date(req.target_date)
+        if t_date is not None:
+            if t_date not in scheduled_dates:
+                return (
+                    f"Target date {req.target_date} is not a scheduled race day for this regatta "
+                    f"(scheduled: {first_rd.date} to {last_rd.date})."
+                )
+            if req.phase == "end_of_day":
+                today = (as_of or datetime.now().astimezone()).date()
+                if t_date > today:
+                    return (
+                        f"Cannot generate end_of_day recap for future race date {req.target_date} "
+                        f"(today is {today.isoformat()}; regatta has not raced yet)."
+                    )
+
+    return None
+
+
 def briefing_filename_stem(req: BriefingRequest) -> str:
     """Produce a deterministic, sortable filename stem for a briefing."""
     if req.phase == "pre_regatta":

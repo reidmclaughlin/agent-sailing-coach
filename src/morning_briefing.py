@@ -22,6 +22,7 @@ from src.briefing.scheduler import (
     build_full_schedule,
     resolve_auto_briefing,
     resolve_explicit_request,
+    validate_briefing_request,
 )
 from src.models.briefing import RaceDaySchedule, RegattaBriefing, RegattaScheduleExtraction
 from src.models.regatta import RegattaInput, load_regattas_from_csv
@@ -228,7 +229,7 @@ def run_for_regatta(
     needs_schedule = (
         phase in ("auto", "all")
         or (day_number is not None and not target_date)
-        or (phase == "end_of_day" and not cached_race_days)
+        or (phase in ("pre_day", "end_of_day") and not cached_race_days)
     )
     if needs_schedule:
         progress.info("Resolving multi-day racing schedule from official documents...")
@@ -247,14 +248,18 @@ def run_for_regatta(
     elif phase == "all":
         requests = build_full_schedule(race_days)
     else:
-        requests = [
-            resolve_explicit_request(
-                phase=phase,  # type: ignore[arg-type]
-                race_days=race_days,
-                target_date=target_date,
-                day_number=day_number,
-            )
-        ]
+        explicit_req = resolve_explicit_request(
+            phase=phase,  # type: ignore[arg-type]
+            race_days=race_days,
+            target_date=target_date,
+            day_number=day_number,
+        )
+        skip_reason = validate_briefing_request(explicit_req, race_days, as_of=as_of)
+        if skip_reason:
+            if not quiet:
+                console.print(f"[yellow]Skipping {regatta.name}:[/yellow] {skip_reason}")
+            return []
+        requests = [explicit_req]
 
     if dry_run_schedule:
         sched_table = Table(title=f"Planned Briefings — {regatta.name}")
