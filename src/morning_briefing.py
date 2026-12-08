@@ -111,7 +111,49 @@ def _print_briefing_summary(
         elif not bs.forecast_matched:
             bs_parts.append("Base Reference")
         table.add_row("Boat Setup", " · ".join(bs_parts))
+    if briefing.strategic_considerations:
+        sc = briefing.strategic_considerations
+        sc_parts: list[str] = []
+        if sc.process_goals:
+            sc_parts.append(f"{len(sc.process_goals)} process goal(s)")
+        plan_legs: list[str] = []
+        if sc.start_strategy:
+            plan_legs.append(f"{len(sc.start_strategy)} start")
+        if sc.beat_plan:
+            plan_legs.append(f"{len(sc.beat_plan)} beat")
+        if sc.run_plan:
+            plan_legs.append(f"{len(sc.run_plan)} run")
+        if plan_legs:
+            sc_parts.append("race plan (" + ", ".join(plan_legs) + ")")
+        elif sc.weather_strategy:
+            sc_parts.append(f"{len(sc.weather_strategy)} weather call(s)")
+        if sc.boats_to_watch:
+            sc_parts.append(f"{len(sc.boats_to_watch)} boat(s) to watch")
+        if sc_parts:
+            table.add_row("Strategic Brief", " · ".join(sc_parts))
+    if briefing.plan_execution_review:
+        rev = briefing.plan_execution_review
+        rev_parts: list[str] = []
+        if rev.process_goal_checks:
+            counts: dict[str, int] = {}
+            for chk in rev.process_goal_checks:
+                counts[chk.status] = counts.get(chk.status, 0) + 1
+            status_bits = [
+                f"{counts[st]} {st}"
+                for st in ("achieved", "partial", "missed", "unobserved")
+                if counts.get(st)
+            ]
+            if status_bits:
+                rev_parts.append(", ".join(status_bits))
+        if rev.carry_forward_focus:
+            rev_parts.append(f"{len(rev.carry_forward_focus)} carry-forward")
+        if rev.source_pre_day_file:
+            rev_parts.append(f"vs. {rev.source_pre_day_file}")
+        if rev_parts:
+            table.add_row("Plan Review", " · ".join(rev_parts))
     table.add_row("HTML Report", str(paths["html"]))
+    if "race_plan_html" in paths:
+        table.add_row("Written Race Plan", str(paths["race_plan_html"]))
     if "forecast_timeline_html" in paths:
         table.add_row("Forecast Timeline", str(paths["forecast_timeline_html"]))
     if "tides_currents_html" in paths:
@@ -160,10 +202,20 @@ def run_for_regatta(
 
     race_days: list[RaceDaySchedule] = []
     schedule_cache = regatta_dir / "schedule.json"
+    cached_race_days: list[RaceDaySchedule] = []
+    if schedule_cache.exists():
+        try:
+            cached_schedule = RegattaScheduleExtraction.model_validate(
+                json.loads(schedule_cache.read_text(encoding="utf-8"))
+            )
+            cached_race_days = cached_schedule.race_days
+        except Exception:
+            cached_race_days = []
+
     needs_schedule = (
         phase in ("auto", "all")
         or (day_number is not None and not target_date)
-        or (phase == "end_of_day" and not schedule_cache.exists())
+        or (phase == "end_of_day" and not cached_race_days)
     )
     if needs_schedule:
         progress.info("Resolving multi-day racing schedule from official documents...")
@@ -172,14 +224,8 @@ def run_for_regatta(
         )
         race_days = schedule.race_days
         progress.info(f"Found {len(race_days)} scheduled race day(s).")
-    elif schedule_cache.exists():
-        try:
-            cached_schedule = RegattaScheduleExtraction.model_validate(
-                json.loads(schedule_cache.read_text(encoding="utf-8"))
-            )
-            race_days = cached_schedule.race_days
-        except Exception:
-            race_days = []
+    else:
+        race_days = cached_race_days
 
     requests: list[BriefingRequest]
     if phase == "auto":
@@ -316,6 +362,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Optional boat name highlight override (e.g., 'Patriot').",
     )
     parser.add_argument(
+        "--shared-only",
+        action="store_true",
+        help="Process only generic (boat-agnostic) CSV rows where boat_name is blank (cannot be combined with --boat-name).",
+    )
+    parser.add_argument(
         "--refresh",
         action="store_true",
         help="Re-scrape event documents/overview and re-parse saved HTML results instead of using cache.",
@@ -352,10 +403,12 @@ def select_regattas_for_run(
     regatta_id: str | None = None,
     boat_class: str | None = None,
     boat_name: str | None = None,
+    shared_only: bool = False,
 ) -> list[RegattaInput]:
     """Filter/override regatta CSV rows for a CLI run, supporting multiple boats in one regatta.
 
     - Filters by `regatta_id` when supplied.
+    - When `shared_only` is True, filters strictly to generic rows where `boat_name` is blank.
     - When `boat_name` is supplied and matches existing row(s) in `regattas.csv`, filters to
       those matching row(s) instead of overwriting other boats' rows.
     - When `boat_name` does not match any row in `regattas.csv` (e.g., blank CSV column or
@@ -365,6 +418,11 @@ def select_regattas_for_run(
     if regatta_id:
         rid = regatta_id.strip()
         filtered = [r for r in filtered if r.regatta_id == rid]
+        if not filtered:
+            return []
+
+    if shared_only:
+        filtered = [r for r in filtered if not (r.boat_name or "").strip()]
         if not filtered:
             return []
 
@@ -407,12 +465,17 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_arg_parser()
     args = parser.parse_args(argv)
 
+    if args.shared_only and args.boat_name:
+        console.print("[red]--shared-only cannot be combined with --boat-name.[/red]")
+        return 1
+
     regattas = load_regattas_from_csv(args.input)
     updated_regattas = select_regattas_for_run(
         regattas,
         regatta_id=args.regatta_id,
         boat_class=args.boat_class,
         boat_name=args.boat_name,
+        shared_only=args.shared_only,
     )
     if not updated_regattas:
         console.print(

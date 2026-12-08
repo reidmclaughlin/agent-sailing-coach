@@ -266,6 +266,9 @@
           {% if tuning_patterns_page_href %}
           <a href="{{ tuning_patterns_page_href }}" data-ref-link>Pattern Adjustments</a> &middot;
           {% endif %}
+          {% if race_plan_page_href %}
+          <a href="{{ race_plan_page_href }}" data-ref-link>Written Race Plan</a> &middot;
+          {% endif %}
           <a href="{{ briefing.regatta_summary.official_notice_board_url or briefing.event_url }}" target="_blank" rel="noopener">Official Notice Board</a>
         </div>
       </div>
@@ -310,6 +313,9 @@
         {% endif %}
         {% if tuning_patterns_page_href %}
         <a class="page-tab" href="{{ tuning_patterns_page_href }}" data-ref-link>Tuning Pattern Adjustments</a>
+        {% endif %}
+        {% if race_plan_page_href %}
+        <a class="page-tab" href="{{ race_plan_page_href }}" data-ref-link>Written Race Plan</a>
         {% endif %}
       </div>
       <span class="page-tabs-note">NOAA tide predictions, current turns, and race-window hourly curves</span>
@@ -474,6 +480,9 @@
         {% endif %}
         {% if tuning_patterns_page_href %}
         <a class="page-tab" href="{{ tuning_patterns_page_href }}" data-ref-link>Tuning Pattern Adjustments</a>
+        {% endif %}
+        {% if race_plan_page_href %}
+        <a class="page-tab" href="{{ race_plan_page_href }}" data-ref-link>Written Race Plan</a>
         {% endif %}
       </div>
       <a class="page-tab" href="#top" onclick="window.scrollTo({top: 0, behavior: 'smooth'}); return false;">&uarr; Back to Top</a>

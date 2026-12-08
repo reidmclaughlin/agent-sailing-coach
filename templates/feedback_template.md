@@ -44,5 +44,9 @@ author: ""
 ## Key Takeaways & Lessons Learned
 -
 
+### Process Goals Check
+<!-- Optional: Note which morning process goals were achieved, partial, or missed on the water. -->
+-
+
 ## Boat Prep / Tuning / Follow-Ups for Next Race Day
 -

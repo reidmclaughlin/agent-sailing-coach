@@ -1170,6 +1170,145 @@ def test_yachtscoring_saved_html_results_with_throwout_and_no_scraping(tmp_path:
     assert "Total" not in div_sliced["headers"]
 
 
+def test_select_regattas_shared_only_and_cli_validation(tmp_path: Path):
+    from src.morning_briefing import main as mb_main, select_regattas_for_run
+
+    rows = [
+        RegattaInput(regatta_id="50577", name="AYC Frostbite", boat_class="J/105", boat_name="Velvet Hammer"),
+        RegattaInput(regatta_id="50577", name="AYC Frostbite", boat_class="J/105", boat_name="Dragonfly"),
+        RegattaInput(regatta_id="50577", name="AYC Frostbite", boat_class=None, boat_name=None),
+        RegattaInput(regatta_id="viper-1", name="Viper Winter", provider="manual", boat_class="Viper", boat_name=None),
+    ]
+
+    # --shared-only with --regatta-id selects ONLY the blank-boat row for 50577
+    sel = select_regattas_for_run(rows, regatta_id="50577", shared_only=True)
+    assert len(sel) == 1
+    assert sel[0].regatta_id == "50577"
+    assert sel[0].boat_name is None
+    assert sel[0].boat_class is None
+
+    # --shared-only across all regattas selects both blank-boat rows
+    sel_all = select_regattas_for_run(rows, shared_only=True)
+    assert [r.regatta_id for r in sel_all] == ["50577", "viper-1"]
+
+    # CLI rejects --shared-only combined with --boat-name
+    csv_path = tmp_path / "regattas.csv"
+    csv_path.write_text(
+        "regatta_id,name,provider,url,boat_class,boat_name\n"
+        "50577,AYC Frostbite,yachtscoring,,,\n",
+        encoding="utf-8",
+    )
+    rc = mb_main(["--input", str(csv_path), "--shared-only", "--boat-name", "Dragonfly"])
+    assert rc == 1
+
+
+def test_yachtscoring_refresh_falls_back_to_cached_docs_and_preserves_manifest(
+    tmp_path: Path, monkeypatch
+):
+    from src.providers.yachtscoring import YachtScoringProvider
+
+    regatta = RegattaInput(
+        regatta_id="50577",
+        name="2026/2027 AYC Frostbite Series 1",
+        provider="yachtscoring",
+    )
+    regatta_dir = tmp_path / regatta.slug
+    md_dir = regatta_dir / "md"
+    md_dir.mkdir(parents=True)
+    nor_md = md_dir / "Notice_of_Race.md"
+    nor_md.write_text(
+        '---\n'
+        'regatta_id: "50577"\n'
+        'document_title: "Notice of Race"\n'
+        'category: "NOR"\n'
+        'source_url: "https://example.com/nor.pdf"\n'
+        '---\n\nSeries 1: November 15 - December 20, 2026.\n',
+        encoding="utf-8",
+    )
+    manifest_path = regatta_dir / "index.md"
+    original_manifest = "# 2026/2027 AYC Frostbite Series 1\n\n| Notice of Race | `NOR` |\n"
+    manifest_path.write_text(original_manifest, encoding="utf-8")
+
+    # Simulate live YachtScoring scrape returning 0 PDFs during --refresh
+    monkeypatch.setattr("src.get_regatta_details.discover_event_documents", lambda _eid: [])
+
+    provider = YachtScoringProvider()
+    result = provider.ensure_documents(regatta, regatta_dir, refresh=True)
+
+    assert len(result.documents) == 1
+    assert result.documents[0].title == "Notice of Race"
+    assert any("fell back" in err.lower() for err in result.errors)
+    # Existing manifest with cached docs must NOT be clobbered with "No event documents found."
+    assert manifest_path.read_text(encoding="utf-8") == original_manifest
+
+
+def test_extract_schedule_ignores_empty_cache_and_never_clobbers_valid_schedule(tmp_path: Path):
+    from types import SimpleNamespace
+    from src.models.briefing import RegattaScheduleExtraction
+
+    regatta = RegattaInput(
+        regatta_id="50577",
+        name="2026/2027 AYC Frostbite Series 1",
+        provider="yachtscoring",
+    )
+    regatta_dir = tmp_path / regatta.slug
+    regatta_dir.mkdir(parents=True)
+    schedule_path = regatta_dir / "schedule.json"
+
+    # 1. Poisoned empty schedule.json on disk must NOT be returned as a cache hit when refresh=False
+    empty_sched = RegattaScheduleExtraction(regatta_name=regatta.name, race_days=[])
+    schedule_path.write_text(empty_sched.model_dump_json(indent=2), encoding="utf-8")
+
+    valid_sched = RegattaScheduleExtraction(
+        regatta_name=regatta.name,
+        start_date="2026-11-15",
+        end_date="2026-12-20",
+        timezone="America/New_York",
+        race_days=[
+            RaceDaySchedule(
+                day_number=4,
+                date="2026-12-06",
+                day_of_week="Sunday",
+                first_warning_time="12:00 EST",
+                scheduled_races=2,
+            )
+        ],
+    )
+
+    responses = iter(
+        [
+            SimpleNamespace(parsed=valid_sched, text=valid_sched.model_dump_json()),
+            SimpleNamespace(parsed=empty_sched, text=empty_sched.model_dump_json()),
+        ]
+    )
+
+    class _StubModels:
+        def generate_content(self, **_kwargs):
+            return next(responses)
+
+    stub_client = SimpleNamespace(models=_StubModels())
+    agent = MorningBriefingAgent(client=stub_client)
+    si_md = regatta_dir / "Sailing_Instructions.md"
+    si_md.write_text("Series 1: Sundays Nov 15 - Dec 20, 2026. First warning 1200.\n", encoding="utf-8")
+    provider = _StubProvider(si_md, regatta_dir / "results")
+
+    extracted = agent.extract_schedule(regatta, provider, regatta_dir, refresh=False)
+    assert len(extracted.race_days) == 1
+    assert extracted.race_days[0].date == "2026-12-06"
+
+    # 2. A refresh=True call that yields 0 race days must keep the existing valid schedule.json
+    preserved = agent.extract_schedule(regatta, provider, regatta_dir, refresh=True)
+    assert len(preserved.race_days) == 1
+    assert preserved.race_days[0].date == "2026-12-06"
+    on_disk = RegattaScheduleExtraction.model_validate(
+        json.loads(schedule_path.read_text(encoding="utf-8"))
+    )
+    assert len(on_disk.race_days) == 1
+    assert on_disk.race_days[0].date == "2026-12-06"
+
+
+
+
 
 
 

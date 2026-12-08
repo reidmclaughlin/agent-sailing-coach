@@ -193,14 +193,28 @@ def _render_competitor_debrief_notes_markdown(
 def _render_results_recap_markdown(briefing: RegattaBriefing) -> list[str]:
     if not briefing.results_recap:
         return []
+    boat_label = briefing.boat_name_focus or "Target Boat"
     lines: list[str] = ["## Standings & Race Results Recap", ""]
     for div in briefing.results_recap:
         lines.append(f"### {div.division} ({div.boats_count} boats, {div.races_completed} race(s))")
         if div.highlighted_boat_summary:
             lines.append(f"- **Target Boat:** {div.highlighted_boat_summary}")
+        if div.target_boat_day_impact:
+            lines.append(f"- **Today's Impact on {boat_label}:** {div.target_boat_day_impact}")
         for b in div.top_boats:
             lines.append(f"- {b}")
+        if div.race_by_race_impact:
+            lines.extend(["", "#### Race-by-Race Impact on Overall Standings", ""])
+            for note in div.race_by_race_impact:
+                if note.target_boat_impact:
+                    lines.append(f"- **{note.race_label} — {boat_label} Impact:** {note.target_boat_impact}")
+                    if note.overall_impact:
+                        lines.append(f"  - *Fleet & Rival Context:* {note.overall_impact}")
+                else:
+                    lines.append(f"- **{note.race_label}:** {note.overall_impact}")
         if div.key_takeaways:
+            if div.race_by_race_impact:
+                lines.append("")
             lines.append(f"- *Takeaway:* {div.key_takeaways}")
         lines.append("")
     return lines
@@ -606,6 +620,133 @@ def _render_boat_setup_markdown(briefing: RegattaBriefing) -> list[str]:
     return lines
 
 
+_PLAN_GOAL_STATUS_LABELS = {
+    "achieved": "Achieved",
+    "partial": "Partial",
+    "missed": "Missed",
+    "unobserved": "Unobserved / Needs Debrief",
+}
+
+
+def _has_written_race_plan_content(briefing: RegattaBriefing) -> bool:
+    if briefing.phase != "pre_day" or not briefing.strategic_considerations:
+        return False
+    sc = briefing.strategic_considerations
+    return bool(sc.process_goals or sc.start_strategy or sc.beat_plan or sc.run_plan)
+
+
+def _render_strategic_considerations_markdown(briefing: RegattaBriefing) -> list[str]:
+    if briefing.phase != "pre_day" or not briefing.strategic_considerations:
+        return []
+    sc = briefing.strategic_considerations
+    has_written_plan = bool(sc.start_strategy or sc.beat_plan or sc.run_plan)
+    if not (
+        sc.coach_overview
+        or sc.process_goals
+        or has_written_plan
+        or sc.weather_strategy
+        or sc.boats_to_watch
+    ):
+        return []
+
+    lines: list[str] = ["## Strategic Considerations", ""]
+    if sc.coach_overview:
+        lines.extend([sc.coach_overview, ""])
+    if sc.process_goals:
+        lines.extend(["### Process Goals (How Today Will Be Measured)", ""])
+        for idx, goal in enumerate(sc.process_goals, start=1):
+            lines.append(f"{idx}. {goal}")
+        lines.append("")
+    if has_written_plan:
+        lines.extend(["### Written Race Plan", ""])
+        if sc.start_strategy:
+            lines.extend(["#### Start Strategy", ""])
+            for item in sc.start_strategy:
+                lines.append(f"- {item}")
+            lines.append("")
+        if sc.beat_plan:
+            lines.extend(["#### Beat Plan (Upwind)", ""])
+            for item in sc.beat_plan:
+                lines.append(f"- {item}")
+            lines.append("")
+        if sc.run_plan:
+            lines.extend(["#### Run Plan (Downwind)", ""])
+            for item in sc.run_plan:
+                lines.append(f"- {item}")
+            lines.append("")
+    elif sc.weather_strategy:
+        lines.extend(["### Weather & Tactical Strategy", ""])
+        for item in sc.weather_strategy:
+            lines.append(f"- {item}")
+        lines.append("")
+    if sc.boats_to_watch:
+        lines.extend(["### Boats to Watch on the Water", ""])
+        for btw in sc.boats_to_watch:
+            cat_tag = f" *({btw.watch_category})*" if btw.watch_category else ""
+            lines.append(f"- **{btw.boat_name}**{cat_tag}")
+            if btw.standing_or_context:
+                lines.append(f"  - *Context:* {btw.standing_or_context}")
+            if btw.tactical_guidance:
+                lines.append(f"  - *Coach Guidance:* {btw.tactical_guidance}")
+        lines.append("")
+    return lines
+
+
+def _render_plan_execution_review_markdown(briefing: RegattaBriefing) -> list[str]:
+    if briefing.phase != "end_of_day" or not briefing.plan_execution_review:
+        return []
+    rev = briefing.plan_execution_review
+    if not (
+        rev.overall_execution_summary
+        or rev.start_execution
+        or rev.beat_execution
+        or rev.run_execution
+        or rev.process_goal_checks
+        or rev.carry_forward_focus
+    ):
+        return []
+
+    lines: list[str] = ["## Plan Execution Review", ""]
+    if rev.source_pre_day_file:
+        pre_stem = Path(rev.source_pre_day_file).stem
+        lines.append(
+            f"- **Morning Written Race Plan:** [`{pre_stem}_race_plan.html`]({pre_stem}_race_plan.html) "
+            f"([Pre-Day Briefing]({pre_stem}.html))"
+        )
+        lines.append("")
+    if rev.overall_execution_summary:
+        lines.extend([rev.overall_execution_summary, ""])
+    if rev.process_goal_checks:
+        lines.extend(
+            [
+                "### Process Goals Scorecard",
+                "",
+                "| Process Goal | Status | Coach Assessment |",
+                "| --- | --- | --- |",
+            ]
+        )
+        for chk in rev.process_goal_checks:
+            status_lbl = _PLAN_GOAL_STATUS_LABELS.get(chk.status, chk.status)
+            goal_cell = chk.goal.replace("|", "\\|")
+            assess_cell = chk.assessment.replace("|", "\\|")
+            lines.append(f"| {goal_cell} | **{status_lbl}** | {assess_cell} |")
+        lines.append("")
+    if rev.start_execution or rev.beat_execution or rev.run_execution:
+        lines.extend(["### Execution vs. Plan", ""])
+        if rev.start_execution:
+            lines.extend(["#### Start Execution", "", rev.start_execution, ""])
+        if rev.beat_execution:
+            lines.extend(["#### Beat Execution", "", rev.beat_execution, ""])
+        if rev.run_execution:
+            lines.extend(["#### Run Execution", "", rev.run_execution, ""])
+    if rev.carry_forward_focus:
+        lines.extend(["### Carry-Forward Coaching Focus", ""])
+        for item in rev.carry_forward_focus:
+            lines.append(f"- {item}")
+        lines.append("")
+    return lines
+
+
 def render_briefing_markdown(
     briefing: RegattaBriefing,
     *,
@@ -645,11 +786,13 @@ def render_briefing_markdown(
 
     if briefing.phase == "end_of_day":
         lines.append("")
-        # 1. Standings & Race Results Recap
-        lines.extend(_render_results_recap_markdown(briefing))
-        # 2. Race Day Summary
+        # 1. Race Day Summary
         lines.extend(["## Race Day Summary", "", briefing.executive_summary, ""])
-        # 3. Competitor Feedback & On-Water Debrief
+        # 2. Standings & Race Results Recap
+        lines.extend(_render_results_recap_markdown(briefing))
+        # 3. Plan Execution Review (measuring the day against Day N's morning written race plan)
+        lines.extend(_render_plan_execution_review_markdown(briefing))
+        # 4. Competitor Feedback & On-Water Debrief
         if briefing.competitor_feedback:
             lines.extend(
                 _render_competitor_feedback_overview_markdown(
@@ -729,6 +872,7 @@ def render_briefing_markdown(
     lines.extend(_render_weather_markdown(briefing))
     lines.extend(_render_tidal_markdown(briefing))
     lines.extend(_render_boat_setup_markdown(briefing))
+    lines.extend(_render_strategic_considerations_markdown(briefing))
 
     if briefing.action_items:
         lines.extend(["## Racer Action Checklist", ""])
@@ -1559,6 +1703,7 @@ def render_forecast_timeline_html(
     tides_currents_page_href: str | None = None,
     quick_tune_page_href: str | None = None,
     tuning_patterns_page_href: str | None = None,
+    race_plan_page_href: str | None = None,
     regatta_hub_href: str = "index.html",
     master_hub_href: str = "../../index.html",
     boat_subpath_prefix: str = "",
@@ -1576,6 +1721,7 @@ def render_forecast_timeline_html(
         tides_currents_page_href=tides_currents_page_href,
         quick_tune_page_href=quick_tune_page_href,
         tuning_patterns_page_href=tuning_patterns_page_href,
+        race_plan_page_href=race_plan_page_href,
         regatta_hub_href=regatta_hub_href,
         master_hub_href=master_hub_href,
         boat_subpath_prefix=boat_subpath_prefix,
@@ -1591,6 +1737,7 @@ def write_forecast_timeline_page(
     tides_currents_page_href: str | None = None,
     quick_tune_page_href: str | None = None,
     tuning_patterns_page_href: str | None = None,
+    race_plan_page_href: str | None = None,
     regatta_hub_href: str = "index.html",
     master_hub_href: str = "../../index.html",
     boat_subpath_prefix: str = "",
@@ -1607,6 +1754,7 @@ def write_forecast_timeline_page(
         tides_currents_page_href=tides_currents_page_href,
         quick_tune_page_href=quick_tune_page_href,
         tuning_patterns_page_href=tuning_patterns_page_href,
+        race_plan_page_href=race_plan_page_href,
         regatta_hub_href=regatta_hub_href,
         master_hub_href=master_hub_href,
         boat_subpath_prefix=boat_subpath_prefix,
@@ -1638,6 +1786,7 @@ def render_tides_currents_html(
     forecast_timeline_page_href: str | None = None,
     quick_tune_page_href: str | None = None,
     tuning_patterns_page_href: str | None = None,
+    race_plan_page_href: str | None = None,
     regatta_hub_href: str = "index.html",
     master_hub_href: str = "../../index.html",
     boat_subpath_prefix: str = "",
@@ -1653,6 +1802,7 @@ def render_tides_currents_html(
         forecast_timeline_page_href=forecast_timeline_page_href,
         quick_tune_page_href=quick_tune_page_href,
         tuning_patterns_page_href=tuning_patterns_page_href,
+        race_plan_page_href=race_plan_page_href,
         regatta_hub_href=regatta_hub_href,
         master_hub_href=master_hub_href,
         boat_subpath_prefix=boat_subpath_prefix,
@@ -1668,6 +1818,7 @@ def write_tides_currents_page(
     forecast_timeline_page_href: str | None = None,
     quick_tune_page_href: str | None = None,
     tuning_patterns_page_href: str | None = None,
+    race_plan_page_href: str | None = None,
     regatta_hub_href: str = "index.html",
     master_hub_href: str = "../../index.html",
     boat_subpath_prefix: str = "",
@@ -1684,6 +1835,7 @@ def write_tides_currents_page(
         forecast_timeline_page_href=forecast_timeline_page_href,
         quick_tune_page_href=quick_tune_page_href,
         tuning_patterns_page_href=tuning_patterns_page_href,
+        race_plan_page_href=race_plan_page_href,
         regatta_hub_href=regatta_hub_href,
         master_hub_href=master_hub_href,
         boat_subpath_prefix=boat_subpath_prefix,
@@ -1710,6 +1862,7 @@ def render_tuning_patterns_html(
     forecast_timeline_page_href: str | None = None,
     tides_currents_page_href: str | None = None,
     quick_tune_page_href: str | None = None,
+    race_plan_page_href: str | None = None,
     regatta_hub_href: str = "index.html",
     master_hub_href: str = "../../index.html",
     boat_subpath_prefix: str = "",
@@ -1725,6 +1878,7 @@ def render_tuning_patterns_html(
         forecast_timeline_page_href=forecast_timeline_page_href,
         tides_currents_page_href=tides_currents_page_href,
         quick_tune_page_href=quick_tune_page_href,
+        race_plan_page_href=race_plan_page_href,
         regatta_hub_href=regatta_hub_href,
         master_hub_href=master_hub_href,
         boat_subpath_prefix=boat_subpath_prefix,
@@ -1740,6 +1894,7 @@ def write_tuning_patterns_page(
     forecast_timeline_page_href: str | None = None,
     tides_currents_page_href: str | None = None,
     quick_tune_page_href: str | None = None,
+    race_plan_page_href: str | None = None,
     regatta_hub_href: str = "index.html",
     master_hub_href: str = "../../index.html",
     boat_subpath_prefix: str = "",
@@ -1756,12 +1911,121 @@ def write_tuning_patterns_page(
         forecast_timeline_page_href=forecast_timeline_page_href,
         tides_currents_page_href=tides_currents_page_href,
         quick_tune_page_href=quick_tune_page_href,
+        race_plan_page_href=race_plan_page_href,
         regatta_hub_href=regatta_hub_href,
         master_hub_href=master_hub_href,
         boat_subpath_prefix=boat_subpath_prefix,
     )
     tp_path.write_text(html, encoding="utf-8")
     return tp_path
+
+
+def race_plan_filename(stem: str) -> str:
+    """Return the per-briefing filename for the standalone Written Race Plan page."""
+    return f"{stem}_race_plan.html"
+
+
+def render_race_plan_html(
+    briefing: RegattaBriefing,
+    *,
+    default_back_href: str = "index.html",
+    course_page_href: str | None = None,
+    forecast_timeline_page_href: str | None = None,
+    tides_currents_page_href: str | None = None,
+    quick_tune_page_href: str | None = None,
+    tuning_patterns_page_href: str | None = None,
+    regatta_hub_href: str = "index.html",
+    master_hub_href: str = "../../index.html",
+    boat_subpath_prefix: str = "",
+) -> str:
+    """Render standalone print-friendly HTML page containing the Coach's Written Race Plan."""
+    env = _jinja_env()
+    template = env.get_template("race_plan.html.j2")
+    return template.render(
+        briefing=briefing,
+        sc=briefing.strategic_considerations,
+        default_back_href=default_back_href,
+        course_page_href=course_page_href,
+        forecast_timeline_page_href=forecast_timeline_page_href,
+        tides_currents_page_href=tides_currents_page_href,
+        quick_tune_page_href=quick_tune_page_href,
+        tuning_patterns_page_href=tuning_patterns_page_href,
+        regatta_hub_href=regatta_hub_href,
+        master_hub_href=master_hub_href,
+        boat_subpath_prefix=boat_subpath_prefix,
+    )
+
+
+def write_race_plan_page(
+    briefing: RegattaBriefing,
+    briefings_dir: Path,
+    *,
+    stem: str,
+    course_page_href: str | None = None,
+    forecast_timeline_page_href: str | None = None,
+    tides_currents_page_href: str | None = None,
+    quick_tune_page_href: str | None = None,
+    tuning_patterns_page_href: str | None = None,
+    regatta_hub_href: str = "index.html",
+    master_hub_href: str = "../../index.html",
+    boat_subpath_prefix: str = "",
+) -> Path | None:
+    """Write the per-briefing Coach's Written Race Plan standalone HTML page."""
+    if not _has_written_race_plan_content(briefing):
+        return None
+    briefings_dir.mkdir(parents=True, exist_ok=True)
+    rp_path = briefings_dir / race_plan_filename(stem)
+    html = render_race_plan_html(
+        briefing,
+        default_back_href=f"{stem}.html",
+        course_page_href=course_page_href,
+        forecast_timeline_page_href=forecast_timeline_page_href,
+        tides_currents_page_href=tides_currents_page_href,
+        quick_tune_page_href=quick_tune_page_href,
+        tuning_patterns_page_href=tuning_patterns_page_href,
+        regatta_hub_href=regatta_hub_href,
+        master_hub_href=master_hub_href,
+        boat_subpath_prefix=boat_subpath_prefix,
+    )
+    rp_path.write_text(html, encoding="utf-8")
+    return rp_path
+
+
+def _resolve_pre_day_plan_href(
+    source_pre_day_file: str,
+    *,
+    target_dir: Path,
+    briefings_dir: Path,
+    clean_slug: str,
+    stem: str,
+) -> str:
+    """Resolve a verified relative href from an end_of_day page to Day N's morning race plan.
+
+    Prefers the dedicated `<pre_stem>_race_plan.html` page (with `?from=` back-link), falls back
+    to `<pre_stem>.html#strategic-considerations` for legacy pre-day pages, and returns `""` when
+    no target file exists on disk (preventing broken links in isolated per-boat exports).
+    """
+    raw = (source_pre_day_file or "").strip()
+    if not raw:
+        return ""
+    pre_stem = Path(raw).stem
+    rp_name = race_plan_filename(pre_stem)
+    pre_html_name = f"{pre_stem}.html"
+
+    # 1. Same directory (canonical per-boat folder, shared root, or flattened export bundle)
+    if (target_dir / rp_name).is_file():
+        return f"{rp_name}?from={stem}.html"
+    if (target_dir / pre_html_name).is_file():
+        return f"{pre_html_name}#strategic-considerations"
+
+    # 2. Root fallback when rendering inside a non-flattened per-boat subfolder
+    if clean_slug and briefings_dir.resolve() != target_dir.resolve():
+        if (briefings_dir / rp_name).is_file():
+            return f"../{rp_name}?from={clean_slug}/{stem}.html"
+        if (briefings_dir / pre_html_name).is_file():
+            return f"../{pre_html_name}#strategic-considerations"
+
+    return ""
 
 
 def render_briefing_html(
@@ -1773,6 +2037,8 @@ def render_briefing_html(
     tides_currents_page_href: str | None = None,
     quick_tune_page_href: str | None = None,
     tuning_patterns_page_href: str | None = None,
+    race_plan_page_href: str | None = None,
+    pre_day_plan_href: str | None = None,
     regatta_asset_prefix: str = "../",
     regatta_hub_href: str = "index.html",
     master_hub_href: str = "../../index.html",
@@ -1806,6 +2072,18 @@ def render_briefing_html(
         and _has_tuning_patterns_content(briefing)
     ):
         eff_tp_href = tuning_patterns_filename(stem)
+    eff_rp_href = race_plan_page_href
+    if eff_rp_href is None and _has_written_race_plan_content(briefing):
+        eff_rp_href = race_plan_filename(stem)
+    eff_pre_day_href = pre_day_plan_href
+    if (
+        eff_pre_day_href is None
+        and briefing.phase == "end_of_day"
+        and briefing.plan_execution_review
+        and briefing.plan_execution_review.source_pre_day_file
+    ):
+        pre_stem = Path(briefing.plan_execution_review.source_pre_day_file).stem
+        eff_pre_day_href = f"{race_plan_filename(pre_stem)}?from={stem}.html"
     matched_band_summaries = summarize_matched_wind_bands(
         briefing,
         quick_tune_page_href=eff_qt_href,
@@ -1819,6 +2097,8 @@ def render_briefing_html(
         tides_currents_page_href=eff_tc_href,
         quick_tune_page_href=eff_qt_href,
         tuning_patterns_page_href=eff_tp_href,
+        race_plan_page_href=eff_rp_href,
+        pre_day_plan_href=eff_pre_day_href or None,
         regatta_asset_prefix=regatta_asset_prefix,
         regatta_hub_href=regatta_hub_href,
         master_hub_href=master_hub_href,
@@ -1890,10 +2170,12 @@ def write_briefing_outputs(
     has_ft = _has_forecast_timeline_content(briefing)
     has_tc = _has_tides_currents_tables(briefing)
     has_tp = briefing.phase in ("pre_day", "pre_regatta") and _has_tuning_patterns_content(briefing)
+    has_rp = _has_written_race_plan_content(briefing)
 
     forecast_timeline_href: str | None = forecast_timeline_filename(stem) if has_ft else None
     tides_currents_href: str | None = tides_currents_filename(stem) if has_tc else None
     tuning_patterns_href: str | None = tuning_patterns_filename(stem) if has_tp else None
+    race_plan_href: str | None = race_plan_filename(stem) if has_rp else None
 
     forecast_timeline_path: Path | None = None
     if has_ft:
@@ -1905,6 +2187,7 @@ def write_briefing_outputs(
             tides_currents_page_href=tides_currents_href,
             quick_tune_page_href=quick_tune_href,
             tuning_patterns_page_href=tuning_patterns_href,
+            race_plan_page_href=race_plan_href,
             regatta_hub_href=regatta_hub_href,
             master_hub_href=master_hub_href,
             boat_subpath_prefix=boat_subpath_prefix,
@@ -1920,6 +2203,7 @@ def write_briefing_outputs(
             forecast_timeline_page_href=forecast_timeline_href,
             quick_tune_page_href=quick_tune_href,
             tuning_patterns_page_href=tuning_patterns_href,
+            race_plan_page_href=race_plan_href,
             regatta_hub_href=regatta_hub_href,
             master_hub_href=master_hub_href,
             boat_subpath_prefix=boat_subpath_prefix,
@@ -1935,9 +2219,40 @@ def write_briefing_outputs(
             forecast_timeline_page_href=forecast_timeline_href,
             tides_currents_page_href=tides_currents_href,
             quick_tune_page_href=quick_tune_href,
+            race_plan_page_href=race_plan_href,
             regatta_hub_href=regatta_hub_href,
             master_hub_href=master_hub_href,
             boat_subpath_prefix=boat_subpath_prefix,
+        )
+
+    race_plan_path: Path | None = None
+    if has_rp:
+        race_plan_path = write_race_plan_page(
+            briefing,
+            target_dir,
+            stem=stem,
+            course_page_href=course_page_href,
+            forecast_timeline_page_href=forecast_timeline_href,
+            tides_currents_page_href=tides_currents_href,
+            quick_tune_page_href=quick_tune_href,
+            tuning_patterns_page_href=tuning_patterns_href,
+            regatta_hub_href=regatta_hub_href,
+            master_hub_href=master_hub_href,
+            boat_subpath_prefix=boat_subpath_prefix,
+        )
+
+    pre_day_plan_href = ""
+    if (
+        briefing.phase == "end_of_day"
+        and briefing.plan_execution_review
+        and briefing.plan_execution_review.source_pre_day_file
+    ):
+        pre_day_plan_href = _resolve_pre_day_plan_href(
+            briefing.plan_execution_review.source_pre_day_file,
+            target_dir=target_dir,
+            briefings_dir=briefings_dir,
+            clean_slug=clean_slug,
+            stem=stem,
         )
 
     json_path.write_text(briefing.model_dump_json(indent=2), encoding="utf-8")
@@ -1954,6 +2269,8 @@ def write_briefing_outputs(
             tides_currents_page_href=tides_currents_href,
             quick_tune_page_href=quick_tune_href,
             tuning_patterns_page_href=tuning_patterns_href,
+            race_plan_page_href=race_plan_href,
+            pre_day_plan_href=pre_day_plan_href,
             regatta_asset_prefix=regatta_asset_prefix,
             regatta_hub_href=regatta_hub_href,
             master_hub_href=master_hub_href,
@@ -1992,6 +2309,8 @@ def write_briefing_outputs(
         outputs["quick_tune_html"] = quick_tune_path
     if tuning_patterns_path is not None:
         outputs["tuning_patterns_html"] = tuning_patterns_path
+    if race_plan_path is not None:
+        outputs["race_plan_html"] = race_plan_path
     return outputs
 
 
@@ -2053,6 +2372,9 @@ def _build_hub_item(
     tp_file = tuning_patterns_filename(stem)
     if phase in ("pre_day", "pre_regatta") and (parent_dir / tp_file).exists():
         extra_links.append(("Pattern Adjustments", f"{href_prefix}{tp_file}?from={stem}.html"))
+    rp_file = race_plan_filename(stem)
+    if phase == "pre_day" and (parent_dir / rp_file).exists():
+        extra_links.insert(1, ("Written Race Plan", f"{href_prefix}{rp_file}?from={stem}.html"))
 
     return {
         "boat_label": (boat_name or parent_dir.name) if include_boat_label and href_prefix else "",

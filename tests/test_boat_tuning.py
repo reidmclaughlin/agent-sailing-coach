@@ -533,6 +533,16 @@ def test_deterministic_wind_pattern_detection_and_doyle_matching():
     assert fallback.base_rig_setup is not None and "13,035mm" in fallback.base_rig_setup.forestay_length
     assert "48-hour" in fallback.availability_note
 
+    # 5. Explicit weather_unavailable_reason is surfaced instead of blaming the 48-hour window
+    fallback_with_reason = match_tuning_guide_to_forecast(
+        boat_cfg,
+        _make_doyle_profile(),
+        weather_briefing=None,
+        weather_unavailable_reason="No target race date resolved for pre_day weather forecast.",
+    )
+    assert "No target race date resolved" in fallback_with_reason.availability_note
+    assert "48-hour" not in fallback_with_reason.availability_note
+
 
 def test_dynamic_wind_driven_sail_suite_selection_north_profile():
     """Boats carry both AP and Heavy Air sails; wind strength dynamically chooses the suite."""

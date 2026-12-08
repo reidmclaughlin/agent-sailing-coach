@@ -119,6 +119,11 @@ def _find_cached_md_dir(regatta: RegattaInput, regatta_dir: Path) -> Path | None
     return None
 
 
+def _has_overview_content(meta: EventPageMetadata) -> bool:
+    """Return True if scraped overview metadata contains meaningful page content."""
+    return bool(meta.page_title.strip() or meta.raw_header_text.strip() or meta.notices)
+
+
 class YachtScoringProvider(RegattaProvider):
     """RegattaProvider implementation for YachtScoring (yachtscoring.com)."""
 
@@ -134,52 +139,107 @@ class YachtScoringProvider(RegattaProvider):
     ) -> EventPageMetadata:
         url = self.event_url(regatta)
         cache_path = regatta_dir / "overview.json"
-        if not refresh and cache_path.exists():
+        cached_meta: EventPageMetadata | None = None
+        if cache_path.exists():
             try:
-                return EventPageMetadata.model_validate(
+                parsed = EventPageMetadata.model_validate(
                     json.loads(cache_path.read_text(encoding="utf-8"))
                 )
+                if _has_overview_content(parsed):
+                    cached_meta = parsed
             except Exception:
                 pass
+
+        if not refresh and cached_meta is not None:
+            return cached_meta
 
         try:
             from playwright.sync_api import sync_playwright
 
+            candidate_urls = [url]
+            if not regatta.url and "emenu.cfm" in url:
+                candidate_urls.append(f"{YACHTSCORING_BASE_URL}/emenu/{regatta.regatta_id}")
+
+            meta: EventPageMetadata | None = None
             with sync_playwright() as p:
                 browser = p.chromium.launch(headless=True)
                 page = browser.new_page()
-                page.goto(url, wait_until="domcontentloaded", timeout=25000)
-                try:
-                    page.wait_for_selector("a[href*='.pdf'], a[href*='event_documents'], h1, h2", timeout=8000)
-                except Exception:
-                    pass
-                html = page.content()
+                for cand_url in candidate_urls:
+                    page.goto(cand_url, wait_until="domcontentloaded", timeout=25000)
+                    try:
+                        page.wait_for_selector("a[href*='.pdf'], a[href*='event_documents'], h1, h2", timeout=8000)
+                    except Exception:
+                        pass
+                    html = page.content()
+                    candidate_meta = parse_yachtscoring_overview_html(html, regatta.regatta_id, url)
+                    meta = candidate_meta
+                    if _has_overview_content(candidate_meta):
+                        break
                 browser.close()
 
-            meta = parse_yachtscoring_overview_html(html, regatta.regatta_id, url)
-            regatta_dir.mkdir(parents=True, exist_ok=True)
-            cache_path.write_text(meta.model_dump_json(indent=2), encoding="utf-8")
-            return meta
-        except Exception as exc:
+            if meta is not None and _has_overview_content(meta):
+                regatta_dir.mkdir(parents=True, exist_ok=True)
+                cache_path.write_text(meta.model_dump_json(indent=2), encoding="utf-8")
+                return meta
+
+            empty_warn = (
+                f"Live YachtScoring overview scrape returned empty content ({url}); "
+                + ("using cached overview.json." if cached_meta is not None else "no cached overview available.")
+            )
+            if cached_meta is not None:
+                fallback = cached_meta.model_copy(deep=True)
+                if empty_warn not in fallback.warnings:
+                    fallback.warnings.append(empty_warn)
+                return fallback
             return EventPageMetadata(
                 provider=self.provider_name,
                 regatta_id=regatta.regatta_id,
                 event_url=url,
                 scraped_at=datetime.now().astimezone().isoformat(),
-                warnings=[f"Could not scrape live YachtScoring overview page ({url}): {exc}"],
+                warnings=[empty_warn],
+            )
+        except Exception as exc:
+            err_warn = f"Could not scrape live YachtScoring overview page ({url}): {exc}"
+            if cached_meta is not None:
+                fallback = cached_meta.model_copy(deep=True)
+                fallback.warnings.append(f"{err_warn} Using cached overview.json.")
+                return fallback
+            return EventPageMetadata(
+                provider=self.provider_name,
+                regatta_id=regatta.regatta_id,
+                event_url=url,
+                scraped_at=datetime.now().astimezone().isoformat(),
+                warnings=[err_warn],
             )
 
     def ensure_documents(
         self, regatta: RegattaInput, regatta_dir: Path, refresh: bool = False
     ) -> RegattaExtractionResult:
-        if not refresh:
-            cached_md_dir = _find_cached_md_dir(regatta, regatta_dir)
-            if cached_md_dir is not None:
-                docs = _load_cached_markdown_documents(regatta, cached_md_dir)
-                if docs:
-                    return RegattaExtractionResult(regatta=regatta, documents=docs)
+        cached_md_dir = _find_cached_md_dir(regatta, regatta_dir)
+        cached_docs = (
+            _load_cached_markdown_documents(regatta, cached_md_dir)
+            if cached_md_dir is not None
+            else []
+        )
+        if not refresh and cached_docs:
+            return RegattaExtractionResult(regatta=regatta, documents=cached_docs)
 
-        return process_regatta(regatta, regatta_dir.parent)
+        live_result = process_regatta(regatta, regatta_dir.parent)
+        if live_result.documents:
+            return live_result
+
+        if cached_docs:
+            warnings = list(live_result.errors)
+            warnings.append(
+                f"Live YachtScoring document refresh returned 0 documents; "
+                f"fell back to {len(cached_docs)} cached local document(s)."
+            )
+            return RegattaExtractionResult(
+                regatta=regatta,
+                documents=cached_docs,
+                errors=warnings,
+            )
+        return live_result
 
     def ensure_results(
         self, regatta: RegattaInput, regatta_dir: Path, refresh: bool = False

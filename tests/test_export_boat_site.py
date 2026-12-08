@@ -8,9 +8,11 @@ from types import SimpleNamespace
 from src.export_boat_site import (
     BoatSiteExportResult,
     cloudflare_project_name,
+    collect_shared_briefings,
     deploy_to_cloudflare_pages,
     discover_exportable_boats,
     export_boat_bundle,
+    export_shared_bundle,
     main as export_main,
     resolve_boat_hosting,
 )
@@ -28,8 +30,11 @@ from src.models.briefing import (
     CourseMark,
     LogisticsChecklist,
     NOAAStationInfo,
+    PlanExecutionReview,
+    ProcessGoalCheck,
     RegattaBriefing,
     RegattaSummary,
+    StrategicConsiderations,
     TacticalTideCurrentAnalysis,
     TidalCurrentBriefing,
     TideEvent,
@@ -374,3 +379,162 @@ def test_workspace_boat_hosting_configs_and_deploy_command(monkeypatch, tmp_path
             "dev",
         ]
     ]
+
+
+def test_export_shared_bundle_excludes_boat_subfolders_and_legacy_boat_briefings(tmp_path: Path):
+    regattas_dir = tmp_path / "regattas"
+    regatta_dir = regattas_dir / "50577_20262027_AYC_Frostbite_Series_1"
+    briefings_dir = regatta_dir / "briefings"
+    images_dir = regatta_dir / "images"
+    feedback_dir = regatta_dir / "feedback" / "velvet_hammer"
+    images_dir.mkdir(parents=True)
+    feedback_dir.mkdir(parents=True)
+
+    (images_dir / "course_p1.png").write_bytes(b"PNG-DATA")
+    (feedback_dir / "day2-feedback-velvethammer.md").write_text("SECRET VH NOTES", encoding="utf-8")
+
+    # 1. Per-boat subfolder briefings (must NEVER appear in shared bundle)
+    vh_brief = _make_boat_briefing(
+        boat_name="Velvet Hammer",
+        sailmaker="Doyle Sailmakers",
+        feedback_file="velvet_hammer/day2-feedback-velvethammer.md",
+    )
+    write_briefing_outputs(vh_brief, briefings_dir, stem="day_03_2026-11-29_pre_day", boat_slug="velvet_hammer")
+
+    df_brief = _make_boat_briefing(boat_name="Dragonfly", sailmaker="North Sails")
+    write_briefing_outputs(df_brief, briefings_dir, stem="day_03_2026-11-29_pre_day", boat_slug="dragonfly")
+
+    # 2. Legacy root-level briefing tagged with Velvet Hammer (must NEVER appear in shared bundle)
+    legacy_vh = _make_boat_briefing(
+        boat_name="Velvet Hammer",
+        sailmaker="Doyle Sailmakers",
+        phase="end_of_day",
+        day_number=2,
+        target_date="2026-11-22",
+    )
+    write_briefing_outputs(legacy_vh, briefings_dir, stem="day_02_2026-11-22_end_of_day", boat_slug=None)
+
+    # 3. Generic (boat-agnostic) root-level briefings (MUST appear in shared bundle)
+    generic_pre = _make_boat_briefing(boat_name=None, phase="pre_regatta", day_number=None, target_date="2026-11-15")
+    write_briefing_outputs(generic_pre, briefings_dir, stem="pre_regatta", boat_slug=None)
+
+    generic_eod = _make_boat_briefing(boat_name=None, phase="end_of_day", day_number=3, target_date="2026-11-29")
+    write_briefing_outputs(generic_eod, briefings_dir, stem="day_03_2026-11-29_end_of_day", boat_slug=None)
+
+    shared_items = collect_shared_briefings(regattas_dir, regatta_id="50577")
+    assert sorted(stem for _, stem, _ in shared_items) == ["day_03_2026-11-29_end_of_day", "pre_regatta"]
+
+    out_dir = tmp_path / "dist"
+    res = export_shared_bundle(
+        regattas_dir,
+        out_dir,
+        regatta_id="50577",
+        project_name="ayc-frostbite-briefings",
+        site_title="AYC Frostbite Series 1 — Regatta Briefings",
+        branch="main",
+    )
+    assert res.project_name == "ayc-frostbite-briefings"
+    assert res.production_url == "https://ayc-frostbite-briefings.pages.dev"
+    assert res.briefings_count == 2
+    assert res.missing_assets == []
+
+    bundle = res.bundle_dir
+    assert (bundle / "index.html").exists()
+    assert (bundle / "robots.txt").exists()
+    assert (bundle / "_headers").exists()
+    assert (bundle / "50577_20262027_AYC_Frostbite_Series_1" / "images" / "course_p1.png").exists()
+    assert (bundle / "50577_20262027_AYC_Frostbite_Series_1" / "briefings" / "pre_regatta.html").exists()
+    assert (bundle / "50577_20262027_AYC_Frostbite_Series_1" / "briefings" / "day_03_2026-11-29_end_of_day.html").exists()
+
+    # Zero private boat folders, legacy boat briefings, or private feedback leaked
+    assert not (bundle / "50577_20262027_AYC_Frostbite_Series_1" / "briefings" / "velvet_hammer").exists()
+    assert not (bundle / "50577_20262027_AYC_Frostbite_Series_1" / "briefings" / "dragonfly").exists()
+    assert not (bundle / "50577_20262027_AYC_Frostbite_Series_1" / "briefings" / "day_02_2026-11-22_end_of_day.html").exists()
+    assert not (bundle / "50577_20262027_AYC_Frostbite_Series_1" / "feedback").exists()
+
+    all_text = "\n".join(
+        p.read_text(encoding="utf-8", errors="replace")
+        for p in bundle.rglob("*")
+        if p.is_file() and p.suffix in (".html", ".md", ".json")
+    )
+    assert "SECRET VH NOTES" not in all_text
+    assert "Doyle Sailmakers" not in all_text
+    assert "North Sails" not in all_text
+
+    # CLI --shared works and rejects --shared combined with --boat-name
+    rc_err = export_main(["--regattas-dir", str(regattas_dir), "--shared", "--boat-name", "Dragonfly"])
+    assert rc_err == 1
+
+    rc_ok = export_main(
+        [
+            "--regattas-dir",
+            str(regattas_dir),
+            "--output-dir",
+            str(tmp_path / "dist_cli"),
+            "--shared",
+            "--regatta-id",
+            "50577",
+            "--project-name",
+            "ayc-frostbite-briefings",
+        ]
+    )
+    assert rc_ok == 0
+    assert (tmp_path / "dist_cli" / "ayc-frostbite-briefings" / "index.html").exists()
+
+
+def test_export_boat_site_race_plan_page_and_safe_eod_links(tmp_path: Path):
+    """Exporting a boat with pre_day + end_of_day links cleanly to race_plan.html with zero broken links;
+    an end_of_day whose morning plan is absent from the bundle renders plain text instead of a dead link."""
+    regattas_dir = tmp_path / "regattas"
+    reg_slug = "50577_AYC_Frostbite"
+    reg_dir = regattas_dir / reg_slug
+    briefings_dir = reg_dir / "briefings"
+    (reg_dir / "images").mkdir(parents=True)
+    (reg_dir / "images" / "course_p1.png").write_bytes(b"PNGDATA")
+
+    # 1. Velvet Hammer has BOTH Day 3 pre_day (Written Race Plan) and Day 3 end_of_day (Plan Execution Review)
+    vh_pre = _make_boat_briefing(boat_name="Velvet Hammer", sailmaker="Doyle", phase="pre_day")
+    vh_pre.strategic_considerations = StrategicConsiderations(
+        coach_overview="Clean pin starts and crisp tack hygiene.",
+        process_goals=["Win the pin end at full pace."],
+        start_strategy=["Sight line bias at T-6."],
+        beat_plan=["Favor left-middle lane."],
+        run_plan=["Gybe into shoreline pressure."],
+    )
+    vh_eod = _make_boat_briefing(boat_name="Velvet Hammer", sailmaker="Doyle", phase="end_of_day")
+    vh_eod.plan_execution_review = PlanExecutionReview(
+        source_pre_day_file="day_03_2026-11-29_pre_day.json",
+        overall_execution_summary="Strong start execution.",
+        process_goal_checks=[
+            ProcessGoalCheck(goal="Win the pin end at full pace.", status="achieved", assessment="Clean launch.")
+        ],
+    )
+    write_briefing_outputs(vh_pre, briefings_dir, stem="day_03_2026-11-29_pre_day", boat_slug="velvet_hammer")
+    write_briefing_outputs(vh_eod, briefings_dir, stem="day_03_2026-11-29_end_of_day", boat_slug="velvet_hammer")
+
+    # 2. Dragonfly has ONLY Day 3 end_of_day referencing a shared root pre_day NOT exported when include_shared=False
+    df_eod = _make_boat_briefing(boat_name="Dragonfly", sailmaker="North Sails", phase="end_of_day")
+    df_eod.plan_execution_review = PlanExecutionReview(
+        source_pre_day_file="day_03_2026-11-29_pre_day.json",
+        overall_execution_summary="Evaluated against shared morning plan.",
+    )
+    write_briefing_outputs(df_eod, briefings_dir, stem="day_03_2026-11-29_end_of_day", boat_slug="dragonfly")
+
+    dist_dir = tmp_path / "dist"
+    vh_res = export_boat_bundle(regattas_dir, dist_dir, "velvet_hammer", boat_name_hint="Velvet Hammer")
+    df_res = export_boat_bundle(regattas_dir, dist_dir, "dragonfly", boat_name_hint="Dragonfly")
+
+    vh_rp = vh_res.bundle_dir / reg_slug / "briefings" / "day_03_2026-11-29_pre_day_race_plan.html"
+    vh_eod_html = (vh_res.bundle_dir / reg_slug / "briefings" / "day_03_2026-11-29_end_of_day.html").read_text(
+        encoding="utf-8"
+    )
+    assert vh_rp.exists()
+    assert "day_03_2026-11-29_pre_day_race_plan.html?from=day_03_2026-11-29_end_of_day.html" in vh_eod_html
+    _assert_no_broken_local_links(vh_res.bundle_dir)
+
+    df_eod_html = (df_res.bundle_dir / reg_slug / "briefings" / "day_03_2026-11-29_end_of_day.html").read_text(
+        encoding="utf-8"
+    )
+    assert "View Morning Written Race Plan" not in df_eod_html
+    assert "day_03_2026-11-29_pre_day.json" in df_eod_html
+    _assert_no_broken_local_links(df_res.bundle_dir)
