@@ -279,6 +279,21 @@ def load_feedback_for_briefing(
             "warnings": [],
         }
 
+    # Strict privacy policy: competitor feedback is per-boat private data and is NEVER loaded
+    # or shared in generic (boat-agnostic) regatta briefings (pre_day or end_of_day).
+    if not (boat_name or "").strip():
+        return {
+            "available": False,
+            "scope": scope,
+            "feedback_excluded": True,
+            "reason": "Competitor feedback is strictly per-boat and excluded from generic regatta briefings.",
+            "days_covered": [],
+            "feedback_count": 0,
+            "source_files": [],
+            "entries": [],
+            "warnings": [],
+        }
+
     if phase == "pre_day" and day_number is not None and day_number <= 1:
         return {
             "available": False,

@@ -1,0 +1,874 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Race Telemetry &amp; Track Analysis ({{ rt.race_date }}) — {{ briefing.regatta_name }}</title>
+  <style>
+    :root {
+      --navy-900: #0b1f3a;
+      --navy-800: #132f54;
+      --navy-700: #1d4475;
+      --ocean: #0e7490;
+      --sky: #e0f2fe;
+      --bg: #f4f7fb;
+      --card: #ffffff;
+      --border: #d8e2ee;
+      --text: #162436;
+      --muted: #52657d;
+      --warn-bg: #fff8e6;
+      --warn-border: #f59e0b;
+      --ok-bg: #ecfdf5;
+      --ok-border: #10b981;
+      --bad-bg: #fef2f2;
+      --bad-border: #ef4444;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Helvetica, Arial, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.55;
+    }
+    header.hero {
+      background: linear-gradient(135deg, var(--navy-900), var(--navy-700));
+      color: #ffffff;
+      padding: 1.75rem 1.25rem 2rem;
+      border-bottom: 4px solid var(--ocean);
+    }
+    .container {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 0 1rem;
+    }
+    .nav-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.75rem;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 0.88rem;
+      margin-bottom: 1rem;
+      opacity: 0.94;
+    }
+    .nav-bar a { color: #bae6fd; text-decoration: none; }
+    .nav-bar a:hover { text-decoration: underline; }
+    .phase-pill {
+      display: inline-block;
+      padding: 0.24rem 0.7rem;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      font-weight: 700;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      background: #0e7490;
+      border: 1px solid #67e8f9;
+      margin-bottom: 0.45rem;
+    }
+    h1 {
+      margin: 0.2rem 0 0.35rem;
+      font-size: clamp(1.45rem, 2.7vw, 2.05rem);
+      line-height: 1.2;
+    }
+    .subhead { margin: 0; color: #dbeafe; font-size: 0.95rem; }
+    main { padding: 1.4rem 0 3rem; }
+    .page-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.6rem;
+      align-items: center;
+      justify-content: space-between;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 0.65rem 0.85rem;
+      margin-bottom: 1.15rem;
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+    }
+    .page-tabs-group {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+      align-items: center;
+    }
+    .page-tab {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.35rem;
+      padding: 0.45rem 0.9rem;
+      border-radius: 8px;
+      font-size: 0.89rem;
+      font-weight: 600;
+      text-decoration: none;
+      border: 1px solid var(--border);
+      color: var(--navy-800);
+      background: #f8fbff;
+    }
+    .page-tab:hover { background: var(--sky); border-color: var(--ocean); }
+    .page-tab.active {
+      background: var(--navy-800);
+      color: #ffffff;
+      border-color: var(--navy-800);
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 1.25rem 1.4rem;
+      margin-bottom: 1.25rem;
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+    }
+    h2 {
+      margin: 0 0 0.75rem;
+      font-size: 1.22rem;
+      color: var(--navy-900);
+      border-bottom: 2px solid #e6eef7;
+      padding-bottom: 0.4rem;
+    }
+    h3 {
+      margin: 1rem 0 0.5rem;
+      font-size: 1.02rem;
+      color: var(--navy-800);
+    }
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: 0.7rem;
+      margin-bottom: 0.9rem;
+    }
+    .kpi-box {
+      background: #f8fbff;
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 0.65rem 0.85rem;
+    }
+    .kpi-label {
+      font-size: 0.74rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+    }
+    .kpi-val {
+      font-size: 1.18rem;
+      font-weight: 700;
+      color: var(--navy-900);
+      margin-top: 0.12rem;
+    }
+    .kpi-sub { font-size: 0.78rem; color: var(--muted); }
+    .meta-strip {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.6rem 1.1rem;
+      font-size: 0.86rem;
+      color: var(--muted);
+      margin-top: 0.4rem;
+    }
+    .badge {
+      display: inline-block;
+      padding: 0.14rem 0.52rem;
+      border-radius: 999px;
+      font-size: 0.75rem;
+      font-weight: 700;
+      background: #e2e8f0;
+      color: #1e293b;
+    }
+    .badge-tack { background: #ede9fe; color: #5b21b6; }
+    .badge-gybe { background: #cffafe; color: #155e75; }
+    .badge-rounding { background: #fef3c7; color: #92400e; }
+    .badge-course { background: #e0f2fe; color: #075985; }
+    .badge-sidecar { background: #dcfce7; color: #166534; }
+    .alert-box {
+      background: var(--warn-bg);
+      border: 1px solid var(--warn-border);
+      border-left: 4px solid var(--warn-border);
+      border-radius: 8px;
+      padding: 0.65rem 0.9rem;
+      margin: 0.75rem 0;
+      font-size: 0.9rem;
+    }
+    .two-col {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      gap: 1rem;
+    }
+    .callout-box {
+      background: #f8fbff;
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 0.85rem 1rem;
+    }
+    .callout-box h3 { margin-top: 0; }
+    .callout-box ul { margin: 0.35rem 0 0; padding-left: 1.15rem; }
+    .callout-box li { margin-bottom: 0.3rem; font-size: 0.92rem; }
+    .track-figure {
+      margin: 0.85rem 0 1rem;
+      background: #f8fafc;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      overflow: hidden;
+    }
+    .track-figure img {
+      display: block;
+      width: 100%;
+      height: auto;
+    }
+    .track-figure figcaption {
+      padding: 0.55rem 0.85rem;
+      font-size: 0.84rem;
+      color: var(--muted);
+      border-top: 1px solid var(--border);
+    }
+    .start-card {
+      background: #f0f9ff;
+      border: 1px solid #bae6fd;
+      border-radius: 9px;
+      padding: 0.75rem 1rem;
+      margin: 0.8rem 0;
+    }
+    .start-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+      gap: 0.55rem;
+      margin-top: 0.45rem;
+    }
+    .charts-wrap {
+      position: relative;
+      margin: 0.9rem 0 1.1rem;
+      background: #fafcff;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 0.8rem 0.9rem;
+    }
+    .live-readout {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem 1rem;
+      align-items: center;
+      background: var(--navy-900);
+      color: #f8fafc;
+      border-radius: 8px;
+      padding: 0.5rem 0.8rem;
+      font-size: 0.83rem;
+      margin-bottom: 0.65rem;
+    }
+    .live-readout .ro-hint { color: #93c5fd; font-style: italic; }
+    .live-readout strong { color: #38bdf8; }
+    .chart-panel {
+      margin-bottom: 0.55rem;
+      position: relative;
+    }
+    .chart-panel:last-child { margin-bottom: 0; }
+    .chart-panel-title {
+      font-size: 0.82rem;
+      font-weight: 700;
+      color: var(--navy-800);
+      margin-bottom: 0.2rem;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .chart-legend { font-weight: 500; font-size: 0.76rem; color: var(--muted); }
+    svg.tel-svg {
+      display: block;
+      width: 100%;
+      height: auto;
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 7px;
+      cursor: crosshair;
+      touch-action: none;
+    }
+    .hover-tooltip {
+      position: fixed;
+      z-index: 9999;
+      pointer-events: none;
+      display: none;
+      background: rgba(11, 31, 58, 0.95);
+      color: #f8fafc;
+      border: 1px solid #38bdf8;
+      border-radius: 8px;
+      padding: 0.55rem 0.75rem;
+      font-size: 0.8rem;
+      line-height: 1.4;
+      box-shadow: 0 8px 20px rgba(15, 23, 42, 0.28);
+      min-width: 195px;
+    }
+    .hover-tooltip .tt-head {
+      font-weight: 700;
+      color: #7dd3fc;
+      border-bottom: 1px solid rgba(148, 163, 184, 0.35);
+      padding-bottom: 0.25rem;
+      margin-bottom: 0.3rem;
+    }
+    .hover-tooltip .tt-row {
+      display: flex;
+      justify-content: space-between;
+      gap: 0.8rem;
+    }
+    .hover-tooltip .tt-lbl { color: #cbd5e1; }
+    .table-wrap { overflow-x: auto; margin-top: 0.45rem; }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.86rem;
+    }
+    th, td {
+      padding: 0.48rem 0.55rem;
+      border-bottom: 1px solid #e2e8f0;
+      text-align: left;
+      white-space: nowrap;
+    }
+    th {
+      background: #f1f5f9;
+      color: var(--navy-900);
+      font-weight: 700;
+      font-size: 0.78rem;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+    }
+    tbody tr:hover { background: #f8fbff; }
+    .num { text-align: right; font-variant-numeric: tabular-nums; }
+    .loss-high { color: #b91c1c; font-weight: 700; }
+    .loss-med { color: #b45309; font-weight: 600; }
+    .loss-low { color: #15803d; font-weight: 600; }
+    .race-jump {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+      margin-bottom: 1rem;
+    }
+    .race-jump a {
+      padding: 0.35rem 0.75rem;
+      border-radius: 999px;
+      background: #e0f2fe;
+      color: var(--navy-900);
+      text-decoration: none;
+      font-size: 0.85rem;
+      font-weight: 600;
+      border: 1px solid #7dd3fc;
+    }
+    .race-jump a:hover { background: #bae6fd; }
+    footer {
+      text-align: center;
+      font-size: 0.82rem;
+      color: var(--muted);
+      padding: 1rem 0 2rem;
+    }
+    @media print {
+      .nav-bar, .page-tabs, .race-jump, .live-readout, .hover-tooltip { display: none !important; }
+      body { background: #ffffff; }
+      .card { box-shadow: none; break-inside: avoid; }
+    }
+  </style>
+</head>
+<body>
+  <header class="hero">
+    <div class="container">
+      <div class="nav-bar">
+        <div>
+          <a id="back-link-top" href="{{ default_back_href }}">&larr; Back to End-of-Day Briefing</a>
+          &nbsp;|&nbsp;
+          <a href="{{ regatta_hub_href }}">Regatta Briefings</a>
+          &nbsp;|&nbsp;
+          <a href="{{ master_hub_href }}">Master Hub</a>
+        </div>
+        <div>
+          {% if pre_day_plan_href %}
+          <a href="{{ pre_day_plan_href }}"><strong>Morning Race Plan</strong></a> &middot;
+          {% endif %}
+          {% if tides_currents_page_href %}
+          <a href="{{ tides_currents_page_href }}?from={{ default_back_href }}"><strong>Tides &amp; Currents</strong></a>
+          {% endif %}
+        </div>
+      </div>
+      <span class="phase-pill">Post-Race Telemetry &amp; Track Analysis</span>
+      <h1>{{ rt.boat_name or briefing.boat_name_focus or "Boat" }} — On-Water Telemetry ({{ rt.race_date }})</h1>
+      <p class="subhead">
+        {{ briefing.regatta_name }}
+        {% if briefing.day_number %} &middot; Day {{ briefing.day_number }}{% endif %}
+        &middot; Source: {{ rt.source_system }} ({{ rt.sample_rate_hz }} Hz, {{ rt.total_samples }} samples)
+      </p>
+    </div>
+  </header>
+
+  <main class="container">
+    <nav class="page-tabs" aria-label="Briefing Pages">
+      <div class="page-tabs-group">
+        <a id="back-tab" class="page-tab" href="{{ default_back_href }}">&larr; Page 1: End-of-Day Recap</a>
+        <span class="page-tab active" aria-current="page">Race Telemetry &amp; Track Analysis</span>
+        {% if pre_day_plan_href %}
+        <a class="page-tab" href="{{ pre_day_plan_href }}">Morning Written Race Plan &rarr;</a>
+        {% endif %}
+        {% if tides_currents_page_href %}
+        <a class="page-tab" href="{{ tides_currents_page_href }}?from={{ default_back_href }}">Tides &amp; Currents Details &rarr;</a>
+        {% endif %}
+      </div>
+      <span style="font-size: 0.82rem; color: var(--muted);">Hover or drag across any chart for synchronized metrics</span>
+    </nav>
+
+    <section class="card">
+      <h2>Day Telemetry Overview</h2>
+      <div class="kpi-grid">
+        <div class="kpi-box">
+          <div class="kpi-label">Races Tracked</div>
+          <div class="kpi-val">{{ rt.races | length }}</div>
+          <div class="kpi-sub">{{ rt.active_racing_min }} min active racing</div>
+        </div>
+        <div class="kpi-box">
+          <div class="kpi-label">Racing Distance</div>
+          <div class="kpi-val">{{ "%.2f"|format(rt.racing_distance_nm) }} nm</div>
+          <div class="kpi-sub">{{ "%.2f"|format(rt.total_distance_nm) }} nm total logged</div>
+        </div>
+        <div class="kpi-box">
+          <div class="kpi-label">Avg / Peak SOG</div>
+          <div class="kpi-val">{{ "%.2f"|format(rt.overall_avg_sog_kts) }} / {{ "%.1f"|format(rt.overall_max_sog_kts) }} kt</div>
+          <div class="kpi-sub">Active racing speed</div>
+        </div>
+        <div class="kpi-box">
+          <div class="kpi-label">Tacks &amp; Gybes</div>
+          <div class="kpi-val">{{ rt.total_maneuvers }}</div>
+          <div class="kpi-sub">{% if rt.avg_tack_speed_loss_kts is not none %}Avg tack loss {{ "%.2f"|format(rt.avg_tack_speed_loss_kts) }} kt{% else %}Detected maneuvers{% endif %}</div>
+        </div>
+        <div class="kpi-box">
+          <div class="kpi-label">Peak Drift (COG&minus;HDG)</div>
+          <div class="kpi-val">{% if rt.peak_abs_drift_deg is not none %}{{ "%.1f"|format(rt.peak_abs_drift_deg) }}&deg;{% else %}&mdash;{% endif %}</div>
+          <div class="kpi-sub">95th pct current + leeway</div>
+        </div>
+      </div>
+
+      {% if rt.headline_summary %}
+      <p style="margin: 0.6rem 0 0.8rem;">{{ rt.headline_summary }}</p>
+      {% endif %}
+
+      {% if rt.execution_highlights or rt.coaching_observations %}
+      <div class="two-col">
+        {% if rt.execution_highlights %}
+        <div class="callout-box">
+          <h3>Execution Highlights Confirmed by Data</h3>
+          <ul>
+            {% for item in rt.execution_highlights %}
+            <li>{{ item }}</li>
+            {% endfor %}
+          </ul>
+        </div>
+        {% endif %}
+        {% if rt.coaching_observations %}
+        <div class="callout-box">
+          <h3>Quantified Coaching Observations</h3>
+          <ul>
+            {% for item in rt.coaching_observations %}
+            <li>{{ item }}</li>
+            {% endfor %}
+          </ul>
+        </div>
+        {% endif %}
+      </div>
+      {% endif %}
+
+      <div class="meta-strip">
+        <span><strong>Log Window:</strong> {{ rt.recording_start }} &rarr; {{ rt.recording_end }} ({{ rt.recording_duration_min }} min)</span>
+        <span><strong>Files:</strong> {{ rt.source_files | join(", ") }}</span>
+        {% if rt.sidecar_used %}
+        <span class="badge badge-sidecar">Sidecar: {{ rt.sidecar_file }}</span>
+        {% endif %}
+        {% if rt.dock_breaks %}
+        <span><strong>Stationary / Dock Breaks Excluded:</strong>
+          {% for b in rt.dock_breaks %}{{ b.start_local_label }}&ndash;{{ b.end_local_label }} ({{ b.duration_min }} min){% if not loop.last %}, {% endif %}{% endfor %}
+        </span>
+        {% endif %}
+      </div>
+    </section>
+
+    {% if rt.races | length > 1 %}
+    <div class="race-jump">
+      {% for r in rt.races %}
+      <a href="#race-{{ r.race_index }}">{{ r.race_label }}{% if r.course_name %} &middot; {{ r.course_name }}{% endif %} ({{ r.start_local_label[:5] }}&ndash;{{ r.finish_local_label[:5] }})</a>
+      {% endfor %}
+    </div>
+    {% endif %}
+
+    {% for r in rt.races %}
+    {% set chart = race_charts[loop.index0] if race_charts and loop.index0 < (race_charts | length) else None %}
+    <section class="card" id="race-{{ r.race_index }}">
+      <h2>
+        {{ r.race_label }}
+        {% if r.course_name %}<span class="badge badge-course" style="margin-left: 0.45rem; vertical-align: middle;">{{ r.course_name }}</span>{% endif %}
+        {% if r.detection_source == "sidecar" %}<span class="badge badge-sidecar" style="margin-left: 0.3rem; vertical-align: middle;">Sidecar Window</span>{% endif %}
+      </h2>
+
+      <div class="kpi-grid">
+        <div class="kpi-box">
+          <div class="kpi-label">Window &amp; Duration</div>
+          <div class="kpi-val">{{ "%.1f"|format(r.duration_sec / 60.0) }} min</div>
+          <div class="kpi-sub">{{ r.start_local_label }} &ndash; {{ r.finish_local_label }}</div>
+        </div>
+        <div class="kpi-box">
+          <div class="kpi-label">Distance Sailed</div>
+          <div class="kpi-val">{{ "%.2f"|format(r.distance_sailed_nm) }} nm</div>
+          <div class="kpi-sub">{% if r.rhumb_distance_nm %}Rhumb {{ "%.2f"|format(r.rhumb_distance_nm) }} nm (ratio {{ "%.2f"|format(r.distance_ratio) }}x){% else %}GPS track distance{% endif %}</div>
+        </div>
+        <div class="kpi-box">
+          <div class="kpi-label">Speed (Avg / P90 / Max)</div>
+          <div class="kpi-val">{{ "%.2f"|format(r.avg_sog_kts) }} / {{ "%.1f"|format(r.max_sog_kts) }} kt</div>
+          <div class="kpi-sub">P90 {{ "%.1f"|format(r.p90_sog_kts) }} kt{% if r.pct_above_target is not none %} &middot; {{ "%.0f"|format(r.pct_above_target) }}% &ge; {{ r.target_speed_kts }} kt{% endif %}</div>
+        </div>
+        <div class="kpi-box">
+          <div class="kpi-label">Heel &amp; Board Split</div>
+          <div class="kpi-val">{{ "%.1f"|format(r.avg_abs_heel_deg) }}&deg; avg</div>
+          <div class="kpi-sub">Port {{ "%.0f"|format(r.port_board_pct) }}% ({% if r.port_avg_sog_kts %}{{ "%.1f"|format(r.port_avg_sog_kts) }}kt{% else %}&mdash;{% endif %}) / Stbd {{ "%.0f"|format(r.stbd_board_pct) }}% ({% if r.stbd_avg_sog_kts %}{{ "%.1f"|format(r.stbd_avg_sog_kts) }}kt{% else %}&mdash;{% endif %})</div>
+        </div>
+        <div class="kpi-box">
+          <div class="kpi-label">Drift |COG&minus;HDG|</div>
+          <div class="kpi-val">{% if r.median_abs_drift_deg is not none %}{{ "%.1f"|format(r.median_abs_drift_deg) }}&deg; med{% else %}&mdash;{% endif %}</div>
+          <div class="kpi-sub">{% if r.max_abs_drift_deg is not none %}P95 {{ "%.1f"|format(r.max_abs_drift_deg) }}&deg;{% endif %} &middot; Trim {{ "%+.1f"|format(r.avg_trim_deg) }}&deg;</div>
+        </div>
+        <div class="kpi-box">
+          <div class="kpi-label">Maneuvers</div>
+          <div class="kpi-val">{{ r.tacks_count }}T / {{ r.gybes_count }}G</div>
+          <div class="kpi-sub">{% if r.avg_tack_speed_loss_kts is not none %}Tack loss {{ "%.2f"|format(r.avg_tack_speed_loss_kts) }} kt{% if r.avg_tack_recovery_sec is not none %} ({{ r.avg_tack_recovery_sec }}s rec){% endif %}{% else %}{{ r.roundings_count }} mark rounding(s){% endif %}</div>
+        </div>
+      </div>
+
+      {% if r.notes %}
+      <p style="margin: 0.3rem 0 0.7rem; color: var(--muted);"><strong>Race Note:</strong> {{ r.notes }}</p>
+      {% endif %}
+
+      {% if r.track_map and r.track_map.image_path %}
+      <figure class="track-figure">
+        <img src="{{ r.track_map.image_path | resolve_regatta_path(regatta_asset_prefix) }}" alt="{{ r.track_map.title }}" loading="lazy" />
+        <figcaption>{{ r.track_map.caption }}</figcaption>
+      </figure>
+      {% endif %}
+
+      {% if r.start_metrics %}
+      {% set sm = r.start_metrics %}
+      <div class="start-card">
+        <strong>Start Execution Window (&minus;60s to +60s around {{ sm.local_start_label }})</strong>
+        {% if sm.anomaly_flag %}
+        <div class="alert-box" style="margin: 0.45rem 0 0.25rem;">
+          <strong>Start Alert:</strong> {{ sm.anomaly_flag }}
+        </div>
+        {% endif %}
+        <div class="start-grid">
+          <div><span class="kpi-label">SOG at Start</span><br><strong>{{ "%.2f"|format(sm.sog_at_start_kts) }} kt</strong></div>
+          <div><span class="kpi-label">SOG at +30s</span><br><strong>{{ "%.2f"|format(sm.sog_plus_30s_kts) }} kt</strong> ({{ "%+.2f"|format(sm.accel_30s_kts) }} kt)</div>
+          <div><span class="kpi-label">Pre-Start Range</span><br><strong>{{ "%.1f"|format(sm.pre_start_min_sog_kts) }}&ndash;{{ "%.1f"|format(sm.pre_start_max_sog_kts) }} kt</strong></div>
+          <div><span class="kpi-label">Start Heading</span><br><strong>{{ "%.0f"|format(sm.hdg_at_start) }}&deg;T</strong></div>
+          <div><span class="kpi-label">Line Drift (COG&minus;HDG)</span><br><strong>{% if sm.drift_at_start_deg is not none %}{{ "%+.1f"|format(sm.drift_at_start_deg) }}&deg;{% else %}&mdash;{% endif %}</strong></div>
+        </div>
+      </div>
+      {% endif %}
+
+      {% if chart %}
+      <h3>Interactive Time-Series Telemetry (Hover for Point Details)</h3>
+      <div class="charts-wrap" data-race-chart="{{ r.race_index }}">
+        <div class="live-readout" id="readout-{{ r.race_index }}">
+          <span class="ro-hint">Move cursor over any chart below to inspect exact time, leg, SOG, heading, drift, heel, and trim.</span>
+        </div>
+
+        {# Chart 1: SOG #}
+        <div class="chart-panel">
+          <div class="chart-panel-title">
+            <span>Speed Over Ground (SOG, kt)</span>
+            <span class="chart-legend">Solid: SOG (kt){% if chart.target_speed_y is not none %} &middot; Dashed: Target ({{ r.target_speed_kts }} kt){% endif %} &middot; Vertical: Mark Roundings</span>
+          </div>
+          <svg class="tel-svg" data-chart-kind="sog" data-race-chart="{{ r.race_index }}" viewBox="0 0 {{ chart.width }} {{ chart.sog_height }}" role="img" aria-label="{{ r.race_label }} SOG chart">
+            {% for tick in chart.sog_y_ticks %}
+            <line x1="{{ chart.pad_l }}" y1="{{ tick.y }}" x2="{{ chart.plot_r }}" y2="{{ tick.y }}" stroke="#e2e8f0" stroke-width="1" />
+            <text x="{{ chart.pad_l - 8 }}" y="{{ tick.y + 4 }}" text-anchor="end" font-size="11" fill="#64748b">{{ tick.label }}</text>
+            {% endfor %}
+            {% for mk in chart.mark_lines %}
+            <line x1="{{ mk.x }}" y1="{{ chart.pad_t }}" x2="{{ mk.x }}" y2="{{ chart.sog_plot_b }}" stroke="#f59e0b" stroke-width="1.2" stroke-dasharray="4,3" />
+            <text x="{{ mk.x + 3 }}" y="{{ chart.pad_t + 11 }}" font-size="10.5" font-weight="700" fill="#b45309">{{ mk.label }}</text>
+            {% endfor %}
+            {% if chart.target_speed_y is not none %}
+            <line x1="{{ chart.pad_l }}" y1="{{ chart.target_speed_y }}" x2="{{ chart.plot_r }}" y2="{{ chart.target_speed_y }}" stroke="#10b981" stroke-width="1.3" stroke-dasharray="6,4" />
+            {% endif %}
+            <polygon points="{{ chart.sog_area_points }}" fill="rgba(14, 165, 233, 0.14)" />
+            <polyline points="{{ chart.sog_line_points }}" fill="none" stroke="#0284c7" stroke-width="2.1" stroke-linejoin="round" />
+            {% for xt in chart.x_ticks %}
+            <text x="{{ xt.x }}" y="{{ chart.sog_height - 5 }}" text-anchor="middle" font-size="10.5" fill="#64748b">{{ xt.label }}</text>
+            {% endfor %}
+            <line class="xhair" x1="-10" y1="{{ chart.pad_t }}" x2="-10" y2="{{ chart.sog_plot_b }}" stroke="#0b1f3a" stroke-width="1.2" stroke-dasharray="3,2" visibility="hidden" />
+            <circle class="xdot-primary" cx="-10" cy="-10" r="4.5" fill="#0284c7" stroke="#ffffff" stroke-width="2" visibility="hidden" />
+            <rect class="hit-area" x="{{ chart.pad_l }}" y="{{ chart.pad_t }}" width="{{ chart.plot_w }}" height="{{ chart.sog_plot_h }}" fill="transparent" />
+          </svg>
+        </div>
+
+        {# Chart 2: Heel & Trim #}
+        <div class="chart-panel">
+          <div class="chart-panel-title">
+            <span>Heel &amp; Pitch Trim (&deg;)</span>
+            <span class="chart-legend"><span style="color:#4f46e5;">&#9644;</span> Heel (&deg;) &nbsp; <span style="color:#d97706;">&#9644;</span> Trim (&deg;)</span>
+          </div>
+          <svg class="tel-svg" data-chart-kind="heel" data-race-chart="{{ r.race_index }}" viewBox="0 0 {{ chart.width }} {{ chart.heel_height }}" role="img" aria-label="{{ r.race_label }} Heel and Trim chart">
+            {% for tick in chart.heel_y_ticks %}
+            <line x1="{{ chart.pad_l }}" y1="{{ tick.y }}" x2="{{ chart.plot_r }}" y2="{{ tick.y }}" stroke="{% if tick.is_zero %}#94a3b8{% else %}#e2e8f0{% endif %}" stroke-width="{% if tick.is_zero %}1.3{% else %}1{% endif %}" />
+            <text x="{{ chart.pad_l - 8 }}" y="{{ tick.y + 4 }}" text-anchor="end" font-size="11" fill="#64748b">{{ tick.label }}</text>
+            {% endfor %}
+            {% for mk in chart.mark_lines %}
+            <line x1="{{ mk.x }}" y1="{{ chart.pad_t }}" x2="{{ mk.x }}" y2="{{ chart.heel_plot_b }}" stroke="#f59e0b" stroke-width="1" stroke-dasharray="4,3" opacity="0.65" />
+            {% endfor %}
+            <polyline points="{{ chart.heel_line_points }}" fill="none" stroke="#4f46e5" stroke-width="1.9" stroke-linejoin="round" />
+            <polyline points="{{ chart.trim_line_points }}" fill="none" stroke="#d97706" stroke-width="1.5" stroke-linejoin="round" />
+            <line class="xhair" x1="-10" y1="{{ chart.pad_t }}" x2="-10" y2="{{ chart.heel_plot_b }}" stroke="#0b1f3a" stroke-width="1.2" stroke-dasharray="3,2" visibility="hidden" />
+            <circle class="xdot-primary" cx="-10" cy="-10" r="4" fill="#4f46e5" stroke="#ffffff" stroke-width="1.8" visibility="hidden" />
+            <circle class="xdot-secondary" cx="-10" cy="-10" r="3.5" fill="#d97706" stroke="#ffffff" stroke-width="1.5" visibility="hidden" />
+            <rect class="hit-area" x="{{ chart.pad_l }}" y="{{ chart.pad_t }}" width="{{ chart.plot_w }}" height="{{ chart.heel_plot_h }}" fill="transparent" />
+          </svg>
+        </div>
+
+        {# Chart 3: Drift (COG - HDG) #}
+        <div class="chart-panel">
+          <div class="chart-panel-title">
+            <span>Observed Drift / Crab Angle (COG &minus; HDG, &deg;)</span>
+            <span class="chart-legend"><span style="color:#be123c;">&#9644;</span> Current + Leeway Set (&deg;)</span>
+          </div>
+          <svg class="tel-svg" data-chart-kind="drift" data-race-chart="{{ r.race_index }}" viewBox="0 0 {{ chart.width }} {{ chart.drift_height }}" role="img" aria-label="{{ r.race_label }} Drift angle chart">
+            {% for tick in chart.drift_y_ticks %}
+            <line x1="{{ chart.pad_l }}" y1="{{ tick.y }}" x2="{{ chart.plot_r }}" y2="{{ tick.y }}" stroke="{% if tick.is_zero %}#94a3b8{% else %}#e2e8f0{% endif %}" stroke-width="{% if tick.is_zero %}1.3{% else %}1{% endif %}" />
+            <text x="{{ chart.pad_l - 8 }}" y="{{ tick.y + 4 }}" text-anchor="end" font-size="11" fill="#64748b">{{ tick.label }}</text>
+            {% endfor %}
+            {% for mk in chart.mark_lines %}
+            <line x1="{{ mk.x }}" y1="{{ chart.pad_t }}" x2="{{ mk.x }}" y2="{{ chart.drift_plot_b }}" stroke="#f59e0b" stroke-width="1" stroke-dasharray="4,3" opacity="0.65" />
+            {% endfor %}
+            <polyline points="{{ chart.drift_line_points }}" fill="none" stroke="#be123c" stroke-width="1.9" stroke-linejoin="round" />
+            {% for xt in chart.x_ticks %}
+            <text x="{{ xt.x }}" y="{{ chart.drift_height - 5 }}" text-anchor="middle" font-size="10.5" fill="#64748b">{{ xt.label }}</text>
+            {% endfor %}
+            <line class="xhair" x1="-10" y1="{{ chart.pad_t }}" x2="-10" y2="{{ chart.drift_plot_b }}" stroke="#0b1f3a" stroke-width="1.2" stroke-dasharray="3,2" visibility="hidden" />
+            <circle class="xdot-primary" cx="-10" cy="-10" r="4" fill="#be123c" stroke="#ffffff" stroke-width="1.8" visibility="hidden" />
+            <rect class="hit-area" x="{{ chart.pad_l }}" y="{{ chart.pad_t }}" width="{{ chart.plot_w }}" height="{{ chart.drift_plot_h }}" fill="transparent" />
+          </svg>
+        </div>
+
+        <script type="application/json" id="chart-data-{{ r.race_index }}">{{ chart.points_json | safe }}</script>
+      </div>
+      {% endif %}
+
+      {% if r.legs %}
+      <h3>Leg-by-Leg Breakdown</h3>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Leg</th>
+              <th>Window</th>
+              <th class="num">Dur</th>
+              <th class="num">Dist (Rhumb)</th>
+              <th class="num">Ratio</th>
+              <th class="num">Avg / P90 / Max SOG</th>
+              <th class="num">Avg / P90 |Heel|</th>
+              <th class="num">Trim</th>
+              <th class="num">Med Drift</th>
+              <th class="num">Man.</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for l in r.legs %}
+            <tr>
+              <td><strong>{{ l.leg_label }}</strong></td>
+              <td>{{ l.start_time_label[:8] }}&ndash;{{ l.end_time_label[:8] }}</td>
+              <td class="num">{{ "%.1f"|format(l.duration_sec / 60.0) }}m</td>
+              <td class="num">{{ "%.2f"|format(l.distance_sailed_nm) }} nm{% if l.rhumb_distance_nm %} ({{ "%.2f"|format(l.rhumb_distance_nm) }}){% endif %}</td>
+              <td class="num">{% if l.distance_ratio %}{{ "%.2f"|format(l.distance_ratio) }}x{% else %}&mdash;{% endif %}</td>
+              <td class="num">{{ "%.2f"|format(l.avg_sog_kts) }} / {{ "%.1f"|format(l.p90_sog_kts) }} / <strong>{{ "%.1f"|format(l.max_sog_kts) }}</strong> kt</td>
+              <td class="num">{{ "%.1f"|format(l.avg_abs_heel_deg) }}&deg; / {{ "%.1f"|format(l.p90_abs_heel_deg) }}&deg;</td>
+              <td class="num">{{ "%+.1f"|format(l.avg_trim_deg) }}&deg;</td>
+              <td class="num">{% if l.median_drift_deg is not none %}{{ "%+.1f"|format(l.median_drift_deg) }}&deg;{% else %}&mdash;{% endif %}</td>
+              <td class="num">{{ l.maneuvers_count }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% endif %}
+
+      {% if r.maneuvers %}
+      <h3>Maneuvers &amp; Mark Roundings</h3>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Local Time</th>
+              <th>Type</th>
+              <th>Mark</th>
+              <th class="num">Heading (&Delta;)</th>
+              <th class="num">Entry &rarr; Min &rarr; Exit SOG</th>
+              <th class="num">Speed Loss</th>
+              <th class="num">Recovery</th>
+              <th class="num">Heel Shift</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for m in r.maneuvers %}
+            <tr>
+              <td>{{ m.local_time_label }}</td>
+              <td>
+                {% if m.maneuver_type == "tack" %}<span class="badge badge-tack">Tack</span>
+                {% elif m.maneuver_type == "gybe" %}<span class="badge badge-gybe">Gybe</span>
+                {% elif m.maneuver_type == "mark_rounding" %}<span class="badge badge-rounding">Rounding</span>
+                {% else %}<span class="badge">Turn</span>{% endif %}
+              </td>
+              <td>{% if m.mark_id %}Mark {{ m.mark_id }}{% else %}&mdash;{% endif %}</td>
+              <td class="num">{{ "%.0f"|format(m.hdg_before) }}&deg; &rarr; {{ "%.0f"|format(m.hdg_after) }}&deg; ({{ "%+.0f"|format(m.turn_angle_deg) }}&deg;)</td>
+              <td class="num">{{ "%.1f"|format(m.entry_sog_kts) }} &rarr; {{ "%.1f"|format(m.min_sog_kts) }} &rarr; {{ "%.1f"|format(m.exit_sog_kts) }} kt</td>
+              <td class="num {% if m.speed_loss_kts >= 2.0 %}loss-high{% elif m.speed_loss_kts >= 1.2 %}loss-med{% else %}loss-low{% endif %}">&minus;{{ "%.2f"|format(m.speed_loss_kts) }} kt</td>
+              <td class="num">{% if m.recovery_sec is not none %}{{ "%.1f"|format(m.recovery_sec) }}s{% else %}&gt;30s{% endif %}</td>
+              <td class="num">{{ "%+.1f"|format(m.heel_before) }}&deg; &rarr; {{ "%+.1f"|format(m.heel_after) }}&deg;</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% endif %}
+    </section>
+    {% endfor %}
+  </main>
+
+  <div class="hover-tooltip" id="tel-tooltip" aria-hidden="true"></div>
+
+  <footer>
+    Generated {{ briefing.generated_at }} &middot; {{ rt.source_system }} Telemetry &middot; {{ briefing.regatta_name }}
+  </footer>
+
+  <script>
+    (function () {
+      // Dynamic ?from= back-link support
+      var params = new URLSearchParams(window.location.search);
+      var fromParam = params.get("from");
+      if (fromParam && /^[A-Za-z0-9._\/-]+\.html(?:#[A-Za-z0-9_-]+)?$/.test(fromParam) && fromParam.indexOf("..") === -1) {
+        var backTop = document.getElementById("back-link-top");
+        var backTab = document.getElementById("back-tab");
+        if (backTop) backTop.setAttribute("href", fromParam);
+        if (backTab) backTab.setAttribute("href", fromParam);
+      }
+
+      // Synchronized interactive hover tooltips across SOG, Heel/Trim, and Drift SVGs
+      var tooltip = document.getElementById("tel-tooltip");
+      var wrappers = document.querySelectorAll(".charts-wrap[data-race-chart]");
+      wrappers.forEach(function (wrap) {
+        var raceIdx = wrap.getAttribute("data-race-chart");
+        var dataEl = document.getElementById("chart-data-" + raceIdx);
+        var readoutEl = document.getElementById("readout-" + raceIdx);
+        if (!dataEl) return;
+        var pts;
+        try { pts = JSON.parse(dataEl.textContent || "[]"); } catch (e) { return; }
+        if (!pts || !pts.length) return;
+
+        var svgs = wrap.querySelectorAll("svg.tel-svg");
+
+        function updatePoint(idx, clientX, clientY) {
+          var p = pts[idx];
+          if (!p) return;
+          svgs.forEach(function (svg) {
+            var kind = svg.getAttribute("data-chart-kind");
+            var xhair = svg.querySelector(".xhair");
+            var dot1 = svg.querySelector(".xdot-primary");
+            var dot2 = svg.querySelector(".xdot-secondary");
+            if (xhair) {
+              xhair.setAttribute("x1", p.x);
+              xhair.setAttribute("x2", p.x);
+              xhair.setAttribute("visibility", "visible");
+            }
+            if (dot1) {
+              var y1 = kind === "sog" ? p.y_sog : (kind === "heel" ? p.y_heel : p.y_drift);
+              if (y1 !== null && y1 !== undefined) {
+                dot1.setAttribute("cx", p.x);
+                dot1.setAttribute("cy", y1);
+                dot1.setAttribute("visibility", "visible");
+              } else {
+                dot1.setAttribute("visibility", "hidden");
+              }
+            }
+            if (dot2 && kind === "heel") {
+              if (p.y_trim !== null && p.y_trim !== undefined) {
+                dot2.setAttribute("cx", p.x);
+                dot2.setAttribute("cy", p.y_trim);
+                dot2.setAttribute("visibility", "visible");
+              } else {
+                dot2.setAttribute("visibility", "hidden");
+              }
+            }
+          });
+
+          var driftTxt = (p.drift !== null && p.drift !== undefined) ? ((p.drift >= 0 ? "+" : "") + p.drift.toFixed(1) + "\u00b0") : "\u2014";
+          var heelTxt = (p.heel >= 0 ? "+" : "") + p.heel.toFixed(1) + "\u00b0";
+          var trimTxt = (p.trim >= 0 ? "+" : "") + p.trim.toFixed(2) + "\u00b0";
+
+          if (readoutEl) {
+            readoutEl.innerHTML =
+              "<span><strong>" + p.t + "</strong></span>" +
+              "<span>Leg: <strong>" + p.leg + "</strong></span>" +
+              "<span>SOG: <strong>" + p.sog.toFixed(2) + " kt</strong></span>" +
+              "<span>HDG/COG: <strong>" + p.hdg.toFixed(0) + "\u00b0 / " + p.cog.toFixed(0) + "\u00b0</strong></span>" +
+              "<span>Drift: <strong>" + driftTxt + "</strong></span>" +
+              "<span>Heel: <strong>" + heelTxt + "</strong></span>" +
+              "<span>Trim: <strong>" + trimTxt + "</strong></span>";
+          }
+
+          if (tooltip && clientX !== null && clientY !== null) {
+            tooltip.innerHTML =
+              "<div class='tt-head'>" + p.t + " &middot; " + p.leg + "</div>" +
+              "<div class='tt-row'><span class='tt-lbl'>SOG</span><strong>" + p.sog.toFixed(2) + " kt</strong></div>" +
+              "<div class='tt-row'><span class='tt-lbl'>HDG / COG</span><span>" + p.hdg.toFixed(1) + "\u00b0 / " + p.cog.toFixed(1) + "\u00b0</span></div>" +
+              "<div class='tt-row'><span class='tt-lbl'>Drift (COG&minus;HDG)</span><strong>" + driftTxt + "</strong></div>" +
+              "<div class='tt-row'><span class='tt-lbl'>Heel</span><span>" + heelTxt + "</span></div>" +
+              "<div class='tt-row'><span class='tt-lbl'>Trim</span><span>" + trimTxt + "</span></div>";
+            tooltip.style.display = "block";
+            var tw = tooltip.offsetWidth || 210;
+            var th = tooltip.offsetHeight || 130;
+            var left = clientX + 16;
+            if (left + tw > window.innerWidth - 10) left = Math.max(8, clientX - tw - 16);
+            var top = clientY - th * 0.4;
+            if (top < 8) top = 8;
+            if (top + th > window.innerHeight - 8) top = Math.max(8, window.innerHeight - th - 8);
+            tooltip.style.left = left + "px";
+            tooltip.style.top = top + "px";
+          }
+        }
+
+        function clearPoint() {
+          svgs.forEach(function (svg) {
+            svg.querySelectorAll(".xhair, .xdot-primary, .xdot-secondary").forEach(function (el) {
+              el.setAttribute("visibility", "hidden");
+            });
+          });
+          if (tooltip) tooltip.style.display = "none";
+        }
+
+        function handlePointer(svg, clientX, clientY) {
+          var rect = svg.getBoundingClientRect();
+          if (!rect.width) return;
+          var vb = svg.viewBox.baseVal;
+          var svgX = ((clientX - rect.left) / rect.width) * vb.width;
+          // Nearest point by x coordinate
+          var bestIdx = 0;
+          var bestDist = Infinity;
+          for (var i = 0; i < pts.length; i++) {
+            var d = Math.abs(pts[i].x - svgX);
+            if (d < bestDist) { bestDist = d; bestIdx = i; }
+          }
+          updatePoint(bestIdx, clientX, clientY);
+        }
+
+        svgs.forEach(function (svg) {
+          svg.addEventListener("mousemove", function (ev) {
+            handlePointer(svg, ev.clientX, ev.clientY);
+          });
+          svg.addEventListener("touchmove", function (ev) {
+            if (ev.touches && ev.touches.length) {
+              ev.preventDefault();
+              handlePointer(svg, ev.touches[0].clientX, ev.touches[0].clientY);
+            }
+          }, { passive: false });
+          svg.addEventListener("mouseleave", clearPoint);
+          svg.addEventListener("touchend", clearPoint);
+        });
+      });
+    })();
+  </script>
+</body>
+</html>

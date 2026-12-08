@@ -376,6 +376,25 @@ def test_manual_fleet_entries_csv_and_empty_graceful(tmp_path: Path):
     assert filtered["divisions"][0]["boats_count"] == 2
     assert len(filtered["highlighted_boat_entries"]) == 1
 
+    # RegattaNetwork HTML registration list (nested layout table + Bow/Sail# + Skipper + Class)
+    (fleet_dir / "entries.csv").unlink()
+    (fleet_dir / "regattanetwork_registrants.html").write_text(
+        "<html><body><table id='mainTable'><tr><td><table>"
+        "<tr><td></td><td>Skipper</td><td>Bow/Sail#</td><td>Class</td><td>Hometown</td><td>Yacht Club</td></tr>"
+        "<tr><td>1.</td><td>Travis Yates</td><td> - 244 </td><td>Viper</td><td>Sarasota, FL</td><td>SSS</td></tr>"
+        "<tr><td>2.</td><td>Marek Zaleski</td><td> - USA 237 </td><td>Viper</td><td>Norwalk, CT</td><td>Noroton YC</td></tr>"
+        "</table></td></tr></table></body></html>",
+        encoding="utf-8",
+    )
+    rn_fleet = provider.ensure_fleet_entries(regatta, regatta_dir)
+    assert rn_fleet.warnings == []
+    assert len(rn_fleet.divisions) == 1
+    assert rn_fleet.divisions[0].division == "Viper"
+    assert rn_fleet.divisions[0].boats_count == 2
+    assert rn_fleet.divisions[0].entries[0].sail_number == "244"
+    assert rn_fleet.divisions[0].entries[0].owner_skipper == "Travis Yates"
+    assert rn_fleet.divisions[0].entries[1].sail_number == "USA 237"
+
 
 def test_manual_cli_init_sync_and_get_regatta_details(tmp_path: Path):
     csv_path = tmp_path / "regattas.csv"

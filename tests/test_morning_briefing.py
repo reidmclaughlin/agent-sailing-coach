@@ -1307,6 +1307,41 @@ def test_extract_schedule_ignores_empty_cache_and_never_clobbers_valid_schedule(
     assert on_disk.race_days[0].date == "2026-12-06"
 
 
+def test_validate_briefing_request_blocks_unstarted_and_mismatched_end_of_day():
+    from src.briefing.scheduler import resolve_explicit_request, validate_briefing_request
+
+    viper_days = [
+        RaceDaySchedule(day_number=1, date="2027-01-09", day_of_week="Saturday", first_warning_time="12:00"),
+        RaceDaySchedule(day_number=2, date="2027-01-10", day_of_week="Sunday", first_warning_time="10:00"),
+    ]
+    now_dec = datetime(2026, 12, 8, 15, 0, tzinfo=timezone(timedelta(hours=-5)))
+
+    # Day 3 on a 2-day regatta -> rejected
+    req_day3 = resolve_explicit_request("end_of_day", viper_days, target_date="2026-11-29", day_number=3)
+    reason_day3 = validate_briefing_request(req_day3, viper_days, as_of=now_dec)
+    assert reason_day3 is not None and "Day 3" in reason_day3
+
+    # Unscheduled date (Nov 29 on a Jan 9-10 regatta) -> rejected
+    req_wrong_date = resolve_explicit_request("end_of_day", viper_days, target_date="2026-11-29", day_number=1)
+    reason_wrong_date = validate_briefing_request(req_wrong_date, viper_days, as_of=now_dec)
+    assert reason_wrong_date is not None and "not a scheduled race day" in reason_wrong_date
+
+    # Future Day 1 end_of_day before Jan 9, 2027 -> rejected
+    req_future_eod = resolve_explicit_request("end_of_day", viper_days, day_number=1)
+    reason_future = validate_briefing_request(req_future_eod, viper_days, as_of=now_dec)
+    assert reason_future is not None and "future race date" in reason_future
+
+    # pre_day for future Day 1 and pre_regatta -> allowed
+    req_future_pre = resolve_explicit_request("pre_day", viper_days, day_number=1)
+    assert validate_briefing_request(req_future_pre, viper_days, as_of=now_dec) is None
+    req_prereg = resolve_explicit_request("pre_regatta", viper_days)
+    assert validate_briefing_request(req_prereg, viper_days, as_of=now_dec) is None
+
+    # end_of_day on or after Day 1 -> allowed
+    now_jan9 = datetime(2027, 1, 9, 17, 0, tzinfo=timezone(timedelta(hours=-5)))
+    assert validate_briefing_request(req_future_eod, viper_days, as_of=now_jan9) is None
+
+
 
 
 

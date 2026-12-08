@@ -6,6 +6,7 @@ from src.briefing.scheduler import (
     resolve_auto_briefing,
     resolve_explicit_request,
     results_cutoff_day,
+    validate_briefing_request,
 )
 
 __all__ = [
@@ -16,4 +17,5 @@ __all__ = [
     "resolve_auto_briefing",
     "resolve_explicit_request",
     "results_cutoff_day",
+    "validate_briefing_request",
 ]

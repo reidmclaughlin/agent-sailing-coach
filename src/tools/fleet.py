@@ -59,27 +59,39 @@ def parse_yachtscoring_scratch_sheet_html(
                     )
             continue
 
-        # Scratch sheet entries table (contains Yacht Name / Boat Name header)
-        if any(kw in first_row_text for kw in ("yacht name", "boat name", "sail number")):
+        # Scratch sheet / registrant list entries table (YachtScoring, RegattaNetwork, or generic HTML)
+        # Skip outer layout wrapper tables that contain nested <table> elements
+        if table.find("table") is not None:
+            continue
+
+        if any(
+            kw in first_row_text
+            for kw in ("yacht name", "boat name", "sail number", "sail#", "bow/sail", "skipper")
+        ):
             headers = [c.get_text(" ", strip=True).lower() for c in rows[0].find_all(["th", "td"])]
             col_map: dict[str, int] = {}
             for idx, h in enumerate(headers):
-                if "sail" in h:
+                if "sail" in h or "bow" in h:
                     col_map["sail_number"] = idx
                 elif "yacht name" in h or "boat name" in h:
                     col_map["boat_name"] = idx
-                elif "owner" in h or "skipper" in h:
+                elif "owner" in h or "skipper" in h or "helm" in h:
                     col_map["owner_skipper"] = idx
                 elif "club" in h:
                     col_map["yacht_club"] = idx
                 elif "home" in h or "port" in h or "hometown" in h:
                     col_map["home_port"] = idx
+                elif "class" in h or "division" in h or "fleet" in h:
+                    col_map["division"] = idx
                 elif "type" in h or "make" in h:
                     col_map["boat_type"] = idx
                 elif "length" in h or "loa" in h:
                     col_map["length"] = idx
                 elif "rating" in h or "aph" in h or "phrf" in h:
                     col_map["rating"] = idx
+
+            if not any(k in col_map for k in ("boat_name", "sail_number", "owner_skipper")):
+                continue
 
             current_div: str | None = None
             div_entries: dict[str, list[BoatEntry]] = {}
@@ -106,21 +118,18 @@ def parse_yachtscoring_scratch_sheet_html(
                         div_entries.setdefault(current_div, [])
                     continue
 
-                if current_div is None:
-                    current_div = "All Entries"
-                    div_entries.setdefault(current_div, [])
-
                 def _get(field: str) -> str:
                     i = col_map.get(field)
                     return cells[i].strip() if (i is not None and i < len(cells)) else ""
 
                 boat_name = _get("boat_name")
-                sail_no = _get("sail_number")
+                sail_no = re.sub(r"^[\s\-–—]+", "", _get("sail_number")).strip()
                 skipper = _get("owner_skipper")
                 if not (boat_name or sail_no or skipper):
                     continue
 
-                div_entries[current_div].append(
+                row_div = _get("division") or current_div or "All Entries"
+                div_entries.setdefault(row_div, []).append(
                     BoatEntry(
                         sail_number=sail_no,
                         boat_name=boat_name,

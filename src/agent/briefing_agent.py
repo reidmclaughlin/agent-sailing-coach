@@ -31,6 +31,8 @@ from src.models.briefing import (
     ProcessGoalCheck,
     RaceDaySchedule,
     RaceImpactNote,
+    RaceTelemetryBriefing,
+    RaceTelemetryCommentaryDraft,
     RegattaBriefing,
     RegattaBriefingSynthesis,
     RegattaScheduleExtraction,
@@ -54,6 +56,8 @@ from src.tools.feedback import load_feedback_for_briefing
 from src.tools.fleet import filter_fleet_entries_for_briefing
 from src.tools.noaa_tides import get_tidal_current_brief as fetch_noaa_tidal_current_brief
 from src.tools.results import _normalize_class_key, filter_results_for_briefing
+from src.tools.telemetry import build_llm_telemetry_payload, load_race_telemetry_for_briefing
+from src.render.track_map_renderer import render_race_track_map
 from src.tools.tuning import (
     extract_tuning_guide_profile,
     match_tuning_guide_to_forecast,
@@ -116,8 +120,9 @@ _PHASE_GUIDANCE: dict[BriefingPhase, str] = {
     "end_of_day": (
         "PHASE: END-OF-DAY RECAP BRIEFING (after racing finishes for the day).\n"
         "- ALWAYS call get_race_results (which parses saved cumulative results HTML/Markdown and computes "
-        "deterministic race_analytics), get_competitor_feedback, and get_pre_race_plan (to load Day N's saved "
-        "morning written race plan and process goals) alongside get_regatta_overview, "
+        "deterministic race_analytics), get_competitor_feedback, get_pre_race_plan (to load Day N's saved "
+        "morning written race plan and process goals), and get_race_telemetry (when declared, to load this boat's "
+        "Vakaros GPS/IMU race tracks, leg splits, maneuvers, and drift metrics) alongside get_regatta_overview, "
         "get_event_documents, and resolve_venue_coordinates.\n"
         "- RESULTS, RACE IMPACT & FEEDBACK RULE: Summarize cumulative standings through THIS race day (Days 1 "
         "through Day N)—for example, Day 1 post-race includes Day 1 results; Day 2 post-race includes cumulative "
@@ -150,7 +155,7 @@ def _resolve_tidal_target(
     Unlike OpenWeatherMap's 48-hour forecast cap, NOAA harmonic tide/current predictions
     work for any scheduled race date:
     - pre_day: target race day
-    - pre_regatta: Day 1 if scheduled
+    - pre_regatta: omitted (no Tactical Tide & Current Brief on pre-regatta briefings)
     - end_of_day: next scheduled race day (lookahead), if one exists
     """
     ordered = sorted([rd for rd in race_days if rd.date], key=lambda r: (r.date, r.day_number))
@@ -174,11 +179,7 @@ def _resolve_tidal_target(
         )
 
     if request.phase == "pre_regatta":
-        day1 = ordered[0] if ordered else None
-        return (
-            (day1.date if day1 else None) or request.target_date,
-            day1.first_warning_time if day1 else None,
-        )
+        return None, None
 
     # end_of_day: look ahead to next scheduled race day, if any
     if request.day_number is not None:
@@ -300,21 +301,20 @@ def _load_same_day_pre_race_plan(
         "weather_wind_summary": "",
     }
     clean_date = (target_date or "").strip()
-    if day_number is None and not clean_date:
+    clean_boat = (boat_name or "").strip()
+    if (day_number is None and not clean_date) or not clean_boat:
         return empty_payload
 
     briefings_dir = regatta_dir / "briefings"
     if not briefings_dir.is_dir():
         return empty_payload
 
-    clean_boat = (boat_name or "").strip()
-    target_boat_norm = normalize_alnum(clean_boat) if clean_boat else ""
+    target_boat_norm = normalize_alnum(clean_boat)
 
     search_dirs: list[Path] = []
-    if clean_boat:
-        boat_dir = briefings_dir / boat_folder_slug(clean_boat)
-        if boat_dir.is_dir():
-            search_dirs.append(boat_dir)
+    boat_dir = briefings_dir / boat_folder_slug(clean_boat)
+    if boat_dir.is_dir():
+        search_dirs.append(boat_dir)
     search_dirs.append(briefings_dir)
 
     pattern_tiers: list[tuple[str, ...]] = []
@@ -400,6 +400,7 @@ def _finalize_plan_execution_review(
     """Deterministically enforce plan_execution_review gating, source_pre_day_file, and goal coverage."""
     if (
         briefing.phase != "end_of_day"
+        or not (briefing.boat_name_focus or "").strip()
         or not pre_race_plan
         or not pre_race_plan.get("available")
     ):
@@ -663,6 +664,7 @@ def _build_tool_declarations(
     include_feedback: bool = False,
     include_boat_tuning: bool = False,
     include_pre_race_plan: bool = False,
+    include_telemetry: bool = False,
 ) -> types.Tool:
     """Declare deterministic regatta research tools for Gemini Function Calling."""
     declarations = [
@@ -893,6 +895,22 @@ def _build_tool_declarations(
                 },
             )
         )
+    if include_telemetry:
+        declarations.append(
+            types.FunctionDeclaration(
+                name="get_race_telemetry",
+                description=(
+                    "Load and analyze this boat's Vakaros Atlas GPS/IMU race telemetry CSV for Day N "
+                    "(strictly per-boat isolated). Returns detected races, matched courses, mark roundings, "
+                    "leg-by-leg SOG/heel/trim/drift (COG-HDG) splits, start-window execution, and maneuver "
+                    "(tack/gybe) speed-loss analytics."
+                ),
+                parameters_json_schema={
+                    "type": "object",
+                    "properties": {},
+                },
+            )
+        )
     return types.Tool(function_declarations=declarations)
 
 
@@ -923,6 +941,8 @@ class BriefingToolContext:
         boat_config_path: Path | None = None,
         tuning_client: Any | None = None,
         tuning_model: str | None = None,
+        telemetry_file: Path | None = None,
+        race_day_first_warning: str | None = None,
     ) -> None:
         self.regatta = regatta
         self.provider = provider
@@ -946,6 +966,8 @@ class BriefingToolContext:
         self.boat_config_path = boat_config_path
         self.tuning_client = tuning_client
         self.tuning_model = tuning_model
+        self.telemetry_file = telemetry_file
+        self.race_day_first_warning = race_day_first_warning
         self.sources_used: list[str] = []
         self.warnings: list[str] = []
         self.tool_calls_log: list[dict[str, Any]] = []
@@ -966,6 +988,8 @@ class BriefingToolContext:
         self._feedback_attempted = False
         self._pre_race_plan_payload: dict[str, Any] | None = None
         self._pre_race_plan_attempted = False
+        self._race_telemetry_briefing: RaceTelemetryBriefing | None = None
+        self._telemetry_attempted = False
         self._results_payload: dict[str, Any] | None = None
         self._boat_setup_briefing: BoatSetupBriefing | None = None
         self._boat_setup_attempted = False
@@ -1432,11 +1456,15 @@ class BriefingToolContext:
 
     def get_competitor_feedback(self) -> dict[str, Any]:
         self._feedback_attempted = True
-        if not self.allow_results:
+        if not self.allow_results or not (self.regatta.boat_name or "").strip():
             return {
                 "available": False,
                 "feedback_excluded": True,
-                "reason": "No competitor feedback is permitted before Day 1 racing completes.",
+                "reason": (
+                    "Competitor feedback is strictly per-boat and excluded from generic regatta briefings."
+                    if not (self.regatta.boat_name or "").strip()
+                    else "No competitor feedback is permitted before Day 1 racing completes."
+                ),
                 "days_covered": [],
                 "feedback_count": 0,
                 "source_files": [],
@@ -1529,7 +1557,7 @@ class BriefingToolContext:
 
     def get_pre_race_plan(self) -> dict[str, Any]:
         self._pre_race_plan_attempted = True
-        if self.phase != "end_of_day":
+        if self.phase != "end_of_day" or not (self.regatta.boat_name or "").strip():
             return {
                 "available": False,
                 "source_pre_day_file": "",
@@ -1549,6 +1577,65 @@ class BriefingToolContext:
         if payload.get("available") and payload.get("source_pre_day_file"):
             self._add_source(f"Morning Written Race Plan: {payload['source_pre_day_file']}")
         return payload
+
+    def get_race_telemetry(self) -> dict[str, Any]:
+        self._telemetry_attempted = True
+        if self.phase != "end_of_day" or not (self.regatta.boat_name or "").strip():
+            return {"available": False, "reason": "Race telemetry is only loaded on boat-specific end_of_day briefings."}
+
+        prior_by_div, default_prior = _lookup_prior_races_completed(
+            self.regatta_dir,
+            self.day_number,
+            boat_name=self.regatta.boat_name,
+        )
+        prior_races = default_prior
+        if self.regatta.boat_class and prior_by_div:
+            norm_cls = _normalize_class_key(self.regatta.boat_class)
+            for div_name, rc in prior_by_div.items():
+                if _normalize_class_key(div_name) == norm_cls:
+                    prior_races = rc
+                    break
+
+        with self.progress.status("Tool get_race_telemetry (analyzing Vakaros GPS/IMU CSV)..."):
+            tb, track_bundles, warns = load_race_telemetry_for_briefing(
+                self.regatta_dir,
+                self.phase,
+                boat_name=self.regatta.boat_name,
+                target_date=self.target_date,
+                timezone_name="America/New_York",
+                first_warning_time=self.race_day_first_warning,
+                prior_races_completed=prior_races,
+                explicit_file=self.telemetry_file,
+            )
+
+        for w in warns:
+            self._add_warning(w)
+
+        if tb is None:
+            return {"available": False, "warnings": warns}
+
+        # Deterministically render per-race GPS track PNG maps
+        for track, slices in track_bundles:
+            for s_idx, e_idx, race_obj in slices:
+                try:
+                    race_obj.track_map = render_race_track_map(
+                        track,
+                        s_idx,
+                        e_idx,
+                        race_obj,
+                        regatta_dir=self.regatta_dir,
+                        boat_name=self.regatta.boat_name or tb.boat_name,
+                    )
+                except Exception as exc:
+                    self._add_warning(f"Failed to render GPS track map for {race_obj.race_label}: {exc}")
+
+        self._race_telemetry_briefing = tb
+        for sf in tb.source_files:
+            self._add_source(f"Vakaros Atlas Telemetry ({tb.boat_name}): {sf}")
+        if tb.sidecar_used and tb.sidecar_file:
+            self._add_source(f"Telemetry Sidecar Overrides: {tb.sidecar_file}")
+
+        return build_llm_telemetry_payload(tb)
 
     def _summarize_tool_result(self, name: str, output: dict[str, Any], duration_s: float) -> str:
         if name == "get_regatta_overview":
@@ -1624,6 +1711,13 @@ class BriefingToolContext:
             goals_n = len(sc.get("process_goals") or [])
             src_f = output.get("source_pre_day_file") or "pre_day.json"
             return f"loaded {src_f} ({goals_n} process goal(s), {duration_s:.1f}s)"
+        if name == "get_race_telemetry":
+            if not output.get("available"):
+                return f"no matching boat telemetry CSV ({duration_s:.1f}s)"
+            races_n = len(output.get("races") or [])
+            dist_nm = output.get("racing_distance_nm", 0.0)
+            max_sog = output.get("overall_max_sog_kts", 0.0)
+            return f"analyzed {races_n} race(s), {dist_nm} nm, peak {max_sog} kt ({duration_s:.1f}s)"
         return f"done ({duration_s:.1f}s)"
 
     def dispatch(self, name: str, args: dict[str, Any] | None) -> dict[str, Any]:
@@ -1663,6 +1757,8 @@ class BriefingToolContext:
             output = self.get_boat_tuning_setup()
         elif name == "get_pre_race_plan":
             output = self.get_pre_race_plan()
+        elif name == "get_race_telemetry":
+            output = self.get_race_telemetry()
         else:
             output = {"error": f"Unknown tool '{name}'"}
 
@@ -1911,6 +2007,7 @@ class MorningBriefingAgent:
         progress: ProgressReporter | None = None,
         race_days: list[RaceDaySchedule] | None = None,
         as_of: datetime | None = None,
+        telemetry_file: Path | None = None,
     ) -> RegattaBriefing:
         """Run Stage 1 (Function Calling loop) and Stage 2 (Streaming Structured Outputs synthesis)."""
         prog = progress or ProgressReporter(quiet=True)
@@ -1933,6 +2030,15 @@ class MorningBriefingAgent:
             tidal_target_date,
             tidal_first_warning,
         )
+
+        # Resolve target day's first warning time for telemetry start anchoring on end_of_day
+        race_day_first_warning: str | None = None
+        for rd in (race_days or []):
+            if (request.day_number is not None and rd.day_number == request.day_number) or (
+                request.target_date and rd.date == request.target_date
+            ):
+                race_day_first_warning = rd.first_warning_time
+                break
 
         # Link boat configuration ONLY when boat_name is defined in regattas.csv (or CLI) on pre-race phases
         boat_config: BoatConfig | None = None
@@ -1969,6 +2075,8 @@ class MorningBriefingAgent:
             boat_config_path=boat_config_path,
             tuning_client=self.client,
             tuning_model=self.model,
+            telemetry_file=telemetry_file,
+            race_day_first_warning=race_day_first_warning,
         )
         for bw in boat_resolve_warnings:
             ctx._add_warning(bw)
@@ -1978,15 +2086,17 @@ class MorningBriefingAgent:
             else:
                 prog.detail(weather_target.skip_reason)
 
+        has_boat_focus = bool((regatta.boat_name or "").strip())
         tool_spec = _build_tool_declarations(
             include_results=allow_results,
             include_fleet_entries=(request.phase == "pre_regatta" or (request.phase == "pre_day" and not allow_results)),
             include_weather=weather_target.eligible,
             include_tides=bool(tidal_target_date),
             include_course_diagrams=(request.phase != "end_of_day"),
-            include_feedback=allow_results,
+            include_feedback=(allow_results and has_boat_focus),
             include_boat_tuning=has_boat_tuning,
-            include_pre_race_plan=(request.phase == "end_of_day"),
+            include_pre_race_plan=(request.phase == "end_of_day" and has_boat_focus),
+            include_telemetry=(request.phase == "end_of_day" and has_boat_focus),
         )
         now_iso = now_dt.isoformat()
 
@@ -2050,7 +2160,7 @@ class MorningBriefingAgent:
             )
 
         feedback_stage1_directive = ""
-        if allow_results:
+        if allow_results and has_boat_focus:
             if request.phase == "end_of_day":
                 feedback_stage1_directive = (
                     "\n\nCOMPETITOR FEEDBACK REQUIREMENT (POST-RACE DEBRIEF):\n"
@@ -2083,7 +2193,7 @@ class MorningBriefingAgent:
             )
 
         pre_race_plan_stage1_directive = ""
-        if request.phase == "end_of_day":
+        if request.phase == "end_of_day" and has_boat_focus:
             pre_race_plan_stage1_directive = (
                 "\n\nMORNING WRITTEN RACE PLAN REQUIREMENT (POST-RACE EXECUTION REVIEW):\n"
                 "- Always call get_pre_race_plan to load Day N's saved morning written race plan and process goals.\n"
@@ -2231,16 +2341,22 @@ class MorningBriefingAgent:
                     {"tool": "get_tidal_current_brief", "args": t_args, "output": ctx.dispatch("get_tidal_current_brief", t_args)}
                 )
 
-        # Safety net: if competitor feedback is eligible (end_of_day or Day 2+ pre_day), ensure local feedback folder is checked once
-        if allow_results and not ctx._feedback_attempted:
+        # Safety net: if competitor feedback is eligible (boat-specific end_of_day or Day 2+ pre_day), ensure local feedback folder is checked once
+        if allow_results and has_boat_focus and not ctx._feedback_attempted:
             tool_results_transcript.append(
                 {"tool": "get_competitor_feedback", "args": {}, "output": ctx.dispatch("get_competitor_feedback", {})}
             )
 
-        # Safety net: on end_of_day, always check once for Day N's saved pre_day written race plan
-        if request.phase == "end_of_day" and not ctx._pre_race_plan_attempted:
+        # Safety net: on boat-specific end_of_day, always check once for Day N's saved pre_day written race plan
+        if request.phase == "end_of_day" and has_boat_focus and not ctx._pre_race_plan_attempted:
             tool_results_transcript.append(
                 {"tool": "get_pre_race_plan", "args": {}, "output": ctx.dispatch("get_pre_race_plan", {})}
+            )
+
+        # Safety net: on boat-specific end_of_day, always check once for Day N's Vakaros telemetry CSV
+        if request.phase == "end_of_day" and has_boat_focus and not ctx._telemetry_attempted:
+            tool_results_transcript.append(
+                {"tool": "get_race_telemetry", "args": {}, "output": ctx.dispatch("get_race_telemetry", {})}
             )
 
         # Safety net: if a boat tuning guide is linked on pre_day/pre_regatta, ensure it ran (and re-run if weather arrived after initial call)
@@ -2622,25 +2738,53 @@ class MorningBriefingAgent:
             and ctx._pre_race_plan_payload.get("available")
         ):
             has_fb = bool(ctx._feedback_payload and ctx._feedback_payload.get("entries"))
+            has_tel = ctx._race_telemetry_briefing is not None
             has_goals = bool(ctx._pre_race_plan_payload.get("has_process_goals"))
-            fb_status_note = (
-                "Competitor debrief notes WERE loaded via `get_competitor_feedback` — ground every grade and leg "
-                "assessment strictly in those notes plus official `get_race_results`. For any goal or leg NOT "
-                "addressed in the debrief notes, mark status `\"unobserved\"` and ask a concrete crew debrief question."
-                if has_fb
-                else "NO competitor debrief notes were found for today (`get_competitor_feedback` returned empty). "
-                "Mark on-water execution process goals `\"unobserved\"` with a concrete crew debrief question in "
-                "`assessment` (ONLY grade `\"missed\"` if official `get_race_results` directly contradicts a "
-                "score-observable goal such as OCS/DNF/DSQ). Never fabricate starts, shifts, tacks, gybes, or mark roundings!"
+            if has_fb and has_tel:
+                fb_status_note = (
+                    "BOTH competitor debrief notes (`get_competitor_feedback`) AND Vakaros GPS/IMU race telemetry "
+                    "(`get_race_telemetry`) WERE loaded — ground every grade and Start/Beat/Run assessment in BOTH "
+                    "sources plus official `get_race_results` (citing actual SOG, drift `COG-HDG`, start acceleration, "
+                    "and tack speed-loss metrics where relevant). For any goal NOT observable in either debrief notes "
+                    "or telemetry, mark status `\"unobserved\"` and ask a concrete crew debrief question."
+                )
+            elif has_tel:
+                fb_status_note = (
+                    "Vakaros GPS/IMU race telemetry (`get_race_telemetry`) WAS loaded (though crew debrief notes are "
+                    "absent) — ground Start/Beat/Run assessments and speed/maneuver/drift-observable goals strictly in "
+                    "`get_race_telemetry` and official `get_race_results`. For crew/sail-handling goals not directly "
+                    "observable in GPS/IMU telemetry, mark status `\"unobserved\"` with a concrete debrief question."
+                )
+            elif has_fb:
+                fb_status_note = (
+                    "Competitor debrief notes WERE loaded via `get_competitor_feedback` — ground every grade and leg "
+                    "assessment strictly in those notes plus official `get_race_results`. For any goal or leg NOT "
+                    "addressed in the debrief notes, mark status `\"unobserved\"` and ask a concrete crew debrief question."
+                )
+            else:
+                fb_status_note = (
+                    "NO competitor debrief notes were found for today (and no race telemetry CSV was loaded). "
+                    "Mark on-water execution process goals `\"unobserved\"` with a concrete crew debrief question in "
+                    "`assessment` (ONLY grade `\"missed\"` if official `get_race_results` directly contradicts a "
+                    "score-observable goal such as OCS/DNF/DSQ). Never fabricate starts, shifts, tacks, gybes, or mark roundings!"
+                )
+            goals_tel_hint = (
+                " When `get_race_telemetry` provides relevant evidence (e.g., start SOG/+30s accel, leg SOG/peak, "
+                "distance ratio, drift `COG-HDG`, heel/board splits, or tack speed loss/recovery), explicitly cite "
+                "those exact metrics inside `assessment` alongside crew debrief notes."
+                if has_tel
+                else ""
             )
             goals_rule = (
                 "  3. `process_goal_checks`: Create EXACTLY ONE `ProcessGoalCheck` per morning goal in "
                 "`get_pre_race_plan.strategic_considerations.process_goals`, preserving the morning goal text and "
-                "grading `status` honestly (`achieved`, `partial`, `missed`, or `unobserved`) with a concise grounded `assessment`.\n"
+                "grading `status` honestly (`achieved`, `partial`, `missed`, or `unobserved`) with a concise grounded "
+                f"`assessment`.{goals_tel_hint}\n"
                 if has_goals
                 else "  3. `process_goal_checks`: The loaded Day N pre-day JSON is a legacy plan with NO `process_goals`; "
                 "leave `process_goal_checks` empty (`[]`) — do NOT fabricate morning process goals.\n"
             )
+            unobs_basis = "neither crew notes nor telemetry" if has_tel else "crew notes do not"
             stage2_plan_review_clause = (
                 f"- POST-RACE PLAN EXECUTION REVIEW RULE (`plan_execution_review` — comparing today against "
                 f"`{ctx._pre_race_plan_payload.get('source_pre_day_file')}`):\n"
@@ -2649,7 +2793,7 @@ class MorningBriefingAgent:
                 "morning framework (and noting any forecast-vs-observed conditions differences).\n"
                 "  2. `start_execution`, `beat_execution`, `run_execution`: Concise coaching evaluation of starts, "
                 "upwind beats, and downwind runs directly against the morning `start_strategy`, `beat_plan`, and "
-                "`run_plan` (or legacy `weather_strategy`). If crew notes do not cover a leg, state clearly that it "
+                f"`run_plan` (or legacy `weather_strategy`). If {unobs_basis} cover a leg, state clearly that it "
                 "was unobserved and pose a specific debrief question for the crew.\n"
                 + goals_rule
                 + "  4. `carry_forward_focus`: 2-3 concrete process adjustments for the next race day's written race plan "
@@ -2661,6 +2805,28 @@ class MorningBriefingAgent:
             stage2_plan_review_clause = (
                 "- PLAN EXECUTION REVIEW RULE: No Day N morning pre_day race plan was loaded (or non-end_of_day phase); "
                 "set `plan_execution_review` to null.\n"
+            )
+
+        stage2_telemetry_clause = ""
+        if request.phase == "end_of_day" and ctx._race_telemetry_briefing is not None:
+            rt = ctx._race_telemetry_briefing
+            stage2_telemetry_clause = (
+                f"- VAKAROS RACE TELEMETRY RULE (`telemetry_commentary` — {len(rt.races)} race(s) tracked for "
+                f"`{rt.boat_name}`, {rt.racing_distance_nm} nm, peak {rt.overall_max_sog_kts} kt):\n"
+                "  Populate `telemetry_commentary` grounded strictly in `get_race_telemetry` (cross-referenced with "
+                "results and crew debrief notes):\n"
+                "  1. `headline_summary`: 2-3 crisp sentences synthesizing what the Vakaros GPS/IMU log shows "
+                "(courses sailed, pace/peak speeds, observed current/leeway drift `COG-HDG`, and boat-handling execution).\n"
+                "  2. `execution_highlights`: 2-4 quantified strengths confirmed by the data (e.g., high-speed reach legs, "
+                "clean tack recovery, distance efficiency).\n"
+                "  3. `coaching_observations`: 2-4 quantified improvement opportunities (e.g., start-line speed/deceleration, "
+                "upwind distance ratio, tack speed loss, current crab/drift management).\n"
+                "  4. Also weave 1-2 key telemetry facts naturally into `executive_summary`.\n"
+                "  (All race/leg/maneuver tables, chart series, and GPS track map PNGs are attached deterministically in Python.)\n"
+            )
+        else:
+            stage2_telemetry_clause = (
+                "- VAKAROS RACE TELEMETRY RULE: No boat telemetry CSV was loaded; set `telemetry_commentary` to null.\n"
             )
 
         stage2_prompt = (
@@ -2679,6 +2845,7 @@ class MorningBriefingAgent:
             + stage2_boat_setup_clause
             + stage2_strategic_clause
             + stage2_plan_review_clause
+            + stage2_telemetry_clause
             + stage2_feedback_clause
             + stage2_class_clause
             + "\n"
@@ -2716,6 +2883,7 @@ class MorningBriefingAgent:
         llm_weather_notes: list[str] = []
         llm_tactical_tidal: TacticalTideCurrentAnalysis | None = None
         llm_boat_setup_commentary: BoatSetupCommentaryDraft | None = None
+        llm_telemetry_commentary: RaceTelemetryCommentaryDraft | None = None
 
         parsed_obj = getattr(structured_response, "parsed", None)
         if isinstance(parsed_obj, RegattaBriefing):
@@ -2732,6 +2900,12 @@ class MorningBriefingAgent:
                     on_water_transition_plan=list(briefing.boat_setup_briefing.on_water_transition_plan),
                     sail_and_crew_setup=list(briefing.boat_setup_briefing.sail_and_crew_setup),
                 )
+            if briefing.race_telemetry is not None:
+                llm_telemetry_commentary = RaceTelemetryCommentaryDraft(
+                    headline_summary=briefing.race_telemetry.headline_summary,
+                    execution_highlights=list(briefing.race_telemetry.execution_highlights),
+                    coaching_observations=list(briefing.race_telemetry.coaching_observations),
+                )
         else:
             draft = self._parse_structured_response(structured_response, RegattaBriefingSynthesis)
             briefing = draft.to_regatta_briefing()
@@ -2740,6 +2914,7 @@ class MorningBriefingAgent:
                 llm_weather_notes = list(draft.weather_commentary.tactical_notes)
             llm_tactical_tidal = draft.tidal_tactical_analysis
             llm_boat_setup_commentary = draft.boat_setup_commentary
+            llm_telemetry_commentary = draft.telemetry_commentary
 
         # Deterministically enforce authoritative metadata & audit trails
         briefing.regatta_id = regatta.regatta_id
@@ -2782,9 +2957,10 @@ class MorningBriefingAgent:
             _backfill_end_of_day_race_impact(briefing, ctx._results_payload, None)
         _finalize_plan_execution_review(briefing, ctx._pre_race_plan_payload)
 
-        # Deterministically stamp competitor feedback metadata & enforce causal gating
+        # Deterministically stamp competitor feedback metadata & enforce causal + boat-only gating
         if (
             allow_results
+            and has_boat_focus
             and ctx._feedback_payload is not None
             and ctx._feedback_payload.get("entries")
         ):
@@ -2829,8 +3005,8 @@ class MorningBriefingAgent:
         else:
             briefing.weather_briefing = None
 
-        # Deterministically attach authoritative NOAA tide/current telemetry (preserving Gemini 4-section tactical brief)
-        if ctx._tidal_current_briefing is not None:
+        # Deterministically attach authoritative NOAA tide/current telemetry (pre_day / end_of_day only)
+        if request.phase != "pre_regatta" and ctx._tidal_current_briefing is not None:
             merged_tidal = ctx._tidal_current_briefing.model_copy(deep=True)
             merged_tidal.tactical_analysis = llm_tactical_tidal
             briefing.tidal_current_briefing = merged_tidal
@@ -2854,6 +3030,20 @@ class MorningBriefingAgent:
             briefing.boat_setup_briefing = merged_setup
         else:
             briefing.boat_setup_briefing = None
+
+        # Deterministically attach Vakaros post-race telemetry (end_of_day boat briefings only, preserving Gemini commentary)
+        if request.phase == "end_of_day" and ctx._race_telemetry_briefing is not None:
+            merged_tel = ctx._race_telemetry_briefing.model_copy(deep=True)
+            if llm_telemetry_commentary is not None:
+                if llm_telemetry_commentary.headline_summary:
+                    merged_tel.headline_summary = llm_telemetry_commentary.headline_summary
+                if llm_telemetry_commentary.execution_highlights:
+                    merged_tel.execution_highlights = list(llm_telemetry_commentary.execution_highlights)
+                if llm_telemetry_commentary.coaching_observations:
+                    merged_tel.coaching_observations = list(llm_telemetry_commentary.coaching_observations)
+            briefing.race_telemetry = merged_tel
+        else:
+            briefing.race_telemetry = None
 
         for src in ctx.sources_used:
             if src not in briefing.sources_used:

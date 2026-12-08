@@ -706,7 +706,8 @@ def test_load_same_day_pre_race_plan_priority_and_strict_per_boat_isolation(tmp_
     )
     assert gen_loaded["available"] is False
 
-    # 4. Shared (untagged) root file with lower-priority filename works for both boat-agnostic and Dragonfly fallback
+    # 4. Shared (untagged) root file works as fallback for a named boat (Dragonfly),
+    #    while generic (boat_name=None) briefings NEVER load Plan Execution Review!
     shared_pre = _base_briefing(phase="pre_day", boat_name=None)
     shared_pre.strategic_considerations = StrategicConsiderations(
         coach_overview="Shared fleet pre-day plan.",
@@ -718,9 +719,8 @@ def test_load_same_day_pre_race_plan_priority_and_strict_per_boat_isolation(tmp_
     gen_shared = _load_same_day_pre_race_plan(
         regatta_dir, day_number=3, target_date="2026-11-29", boat_name=None
     )
-    assert gen_shared["available"] is True
-    assert gen_shared["source_pre_day_file"] == "day_03_pre_day.json"
-    assert gen_shared["strategic_considerations"]["coach_overview"] == "Shared fleet pre-day plan."
+    assert gen_shared["available"] is False
+    assert gen_shared["strategic_considerations"] is None
 
     df_fallback = _load_same_day_pre_race_plan(
         regatta_dir, day_number=3, target_date="2026-11-29", boat_name="Dragonfly"
@@ -843,6 +843,18 @@ def test_agent_written_race_plan_and_end_of_day_plan_execution_review(tmp_path: 
     assert out_df_legacy.plan_execution_review is not None
     assert out_df_legacy.plan_execution_review.source_pre_day_file == "day_03_2026-11-29_pre_day.json"
     assert out_df_legacy.plan_execution_review.process_goal_checks == []
+
+    # 5. Generic (boat_name=None) end_of_day: get_pre_race_plan NOT declared and plan_execution_review forced None
+    regatta_generic = RegattaInput(regatta_id="50577", name="AYC Frostbite", boat_class="J/105", boat_name=None)
+    (regatta_dir / "briefings" / "day_03_2026-11-29_pre_day.json").write_text(
+        _base_briefing(phase="pre_day", boat_name=None).model_copy(
+            update={"strategic_considerations": morning_pre.strategic_considerations}
+        ).model_dump_json(),
+        encoding="utf-8",
+    )
+    out_generic = eod_agent.generate_briefing(regatta_generic, provider, regatta_dir, req_eod)
+    assert "get_pre_race_plan" not in captured["tools"][-1]
+    assert out_generic.plan_execution_review is None
 
 
 def test_render_written_race_plan_page_eod_review_and_cli_summary(tmp_path: Path, monkeypatch):
