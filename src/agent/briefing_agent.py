@@ -155,7 +155,7 @@ def _resolve_tidal_target(
     Unlike OpenWeatherMap's 48-hour forecast cap, NOAA harmonic tide/current predictions
     work for any scheduled race date:
     - pre_day: target race day
-    - pre_regatta: Day 1 if scheduled
+    - pre_regatta: omitted (no Tactical Tide & Current Brief on pre-regatta briefings)
     - end_of_day: next scheduled race day (lookahead), if one exists
     """
     ordered = sorted([rd for rd in race_days if rd.date], key=lambda r: (r.date, r.day_number))
@@ -179,11 +179,7 @@ def _resolve_tidal_target(
         )
 
     if request.phase == "pre_regatta":
-        day1 = ordered[0] if ordered else None
-        return (
-            (day1.date if day1 else None) or request.target_date,
-            day1.first_warning_time if day1 else None,
-        )
+        return None, None
 
     # end_of_day: look ahead to next scheduled race day, if any
     if request.day_number is not None:
@@ -3009,8 +3005,8 @@ class MorningBriefingAgent:
         else:
             briefing.weather_briefing = None
 
-        # Deterministically attach authoritative NOAA tide/current telemetry (preserving Gemini 4-section tactical brief)
-        if ctx._tidal_current_briefing is not None:
+        # Deterministically attach authoritative NOAA tide/current telemetry (pre_day / end_of_day only)
+        if request.phase != "pre_regatta" and ctx._tidal_current_briefing is not None:
             merged_tidal = ctx._tidal_current_briefing.model_copy(deep=True)
             merged_tidal.tactical_analysis = llm_tactical_tidal
             briefing.tidal_current_briefing = merged_tidal

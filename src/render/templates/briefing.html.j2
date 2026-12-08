@@ -682,7 +682,7 @@
       </div>
       {% endif %}
 
-      {% if briefing.tidal_current_briefing %}
+      {% if briefing.phase != "pre_regatta" and briefing.tidal_current_briefing %}
       {% set tb_stat = briefing.tidal_current_briefing %}
       <div class="stat-card">
         <div class="stat-label">NOAA Tides &amp; Currents ({{ tb_stat.race_date }})</div>
@@ -1096,7 +1096,7 @@
     </section>
     {% endif %}
 
-    {% if briefing.tidal_current_briefing %}
+    {% if briefing.phase != "pre_regatta" and briefing.tidal_current_briefing %}
     {% set tb = briefing.tidal_current_briefing %}
     <section class="card" id="tidal-current-briefing">
       <h2>

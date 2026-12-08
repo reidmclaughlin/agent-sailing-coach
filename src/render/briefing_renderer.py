@@ -397,7 +397,7 @@ def _render_tidal_markdown(
     *,
     regatta_asset_prefix: str = "../",
 ) -> list[str]:
-    if not briefing.tidal_current_briefing:
+    if briefing.phase == "pre_regatta" or not briefing.tidal_current_briefing:
         return []
     tb = briefing.tidal_current_briefing
     if tb.tactical_weighting == "bathymetry_modeled_current":
@@ -2006,6 +2006,8 @@ def tides_currents_filename(stem: str) -> str:
 
 
 def _has_tides_currents_tables(briefing: RegattaBriefing) -> bool:
+    if briefing.phase == "pre_regatta":
+        return False
     tb = briefing.tidal_current_briefing
     if not tb:
         return False
@@ -2860,7 +2862,7 @@ def _build_hub_item(
     if (parent_dir / ft_file).exists():
         extra_links.append(("Forecast Timeline", f"{href_prefix}{ft_file}?from={stem}.html"))
     tc_file = tides_currents_filename(stem)
-    if (parent_dir / tc_file).exists():
+    if phase != "pre_regatta" and (parent_dir / tc_file).exists():
         extra_links.append(("Tides & Currents", f"{href_prefix}{tc_file}?from={stem}.html"))
     tp_file = tuning_patterns_filename(stem)
     if phase in ("pre_day", "pre_regatta") and (parent_dir / tp_file).exists():
