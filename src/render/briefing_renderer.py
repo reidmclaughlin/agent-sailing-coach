@@ -52,6 +52,90 @@ def resolve_regatta_relpath(relpath: str, regatta_asset_prefix: str = "../") -> 
     return relpath
 
 
+_TIDAL_SENTENCE_SPLIT_RE = re.compile(
+    r"(?<!\bNo)(?<!\bSt)(?<!\bDr)(?<!\bPt)(?<!\bFt)(?<!\bMt)(?<!\bapprox)(?<!\be\.g)(?<!\bi\.e)"
+    r"(?<=[.!?])\s+(?=[A-Z0-9])"
+)
+
+
+def format_tidal_bullets(text: str) -> list[tuple[str, str]]:
+    """Convert a Tactical Tide & Current narrative string into scannable (lead_label, body) bullet pairs.
+
+    Supports both newline-separated bullets (preferred Stage 2 output) and legacy single-paragraph strings
+    (splitting cleanly on sentence boundaries while preserving decimal numbers like 0.13 kt or 3.20 nm).
+    """
+    raw = (text or "").strip()
+    if not raw:
+        return []
+
+    raw_lines = [ln.strip() for ln in raw.splitlines() if ln.strip()]
+    if len(raw_lines) > 1:
+        chunks = raw_lines
+    else:
+        # Legacy single-paragraph fallback: split on sentence boundaries without breaking decimals or parentheticals
+        parts: list[str] = []
+        depth = 0
+        start = 0
+        s = raw_lines[0]
+        i = 0
+        n = len(s)
+        while i < n:
+            ch = s[i]
+            if ch == "(":
+                depth += 1
+            elif ch == ")" and depth > 0:
+                depth -= 1
+            elif depth == 0 and ch in ".!?" and i + 1 < n and s[i + 1].isspace():
+                # Avoid splitting on decimals (e.g., 0.13), common abbreviations, or mid-acronym
+                prev_ch = s[i - 1] if i > 0 else ""
+                next_non_space = s[i + 1 :].lstrip()
+                nxt_ch = next_non_space[0] if next_non_space else ""
+                tail_word = re.search(r"([A-Za-z]+)$", s[start:i])
+                tail_lower = tail_word.group(1).lower() if tail_word else ""
+                is_abbrev = tail_lower in {"no", "st", "dr", "pt", "ft", "mt", "approx", "vs", "e", "i"}
+                if not (ch == "." and prev_ch.isdigit() and nxt_ch.isdigit()) and not is_abbrev and (nxt_ch.isupper() or nxt_ch.isdigit()):
+                    seg = s[start : i + 1].strip()
+                    if seg:
+                        parts.append(seg)
+                    start = i + 1
+                    while start < n and s[start].isspace():
+                        start += 1
+                    i = start
+                    continue
+            i += 1
+        rem = s[start:].strip()
+        if rem:
+            parts.append(rem)
+        chunks = parts if parts else raw_lines
+
+    bullets: list[tuple[str, str]] = []
+    for chunk in chunks:
+        cleaned = re.sub(r"^\s*[-*•]\s*", "", chunk).strip()
+        if not cleaned:
+            continue
+        # Detect bolded or plain lead-in label before a colon (e.g., "**12:00–13:30 (Ebb):** ..." or "Race 1: ...")
+        m_bold = re.match(r"^\*\*([^*]{2,56}?)\*\*\s*:?\s*(.+)$", cleaned)
+        if m_bold:
+            lbl = m_bold.group(1).strip().rstrip(":")
+            body = m_bold.group(2).strip().replace("**", "")
+            bullets.append((lbl, body))
+            continue
+        cleaned_no_bold = cleaned.replace("**", "")
+        # Match lead-in label before colon (avoid splitting on HH:MM time colons like "12:00 EST")
+        m_colon = re.match(r"^([^:\n]{2,48}?(?:\s*\([^)\n]{1,30}\))?)\s*:\s+(.+)$", cleaned_no_bold)
+        if m_colon and not re.search(r"\d$", m_colon.group(1)):
+            bullets.append((m_colon.group(1).strip(), m_colon.group(2).strip()))
+            continue
+        # Handle time-prefixed lead-ins like "12:00–13:30 EST (Race 1): ..."
+        m_time_lbl = re.match(r"^(\d{1,2}:\d{2}(?:[–\-]\d{1,2}:\d{2})?(?:\s+[A-Z]{2,4})?(?:\s*\([^)\n]{1,36}\))?)\s*:\s+(.+)$", cleaned_no_bold)
+        if m_time_lbl:
+            bullets.append((m_time_lbl.group(1).strip(), m_time_lbl.group(2).strip()))
+            continue
+        bullets.append(("", cleaned_no_bold))
+
+    return bullets
+
+
 def _jinja_env() -> Environment:
     env = Environment(
         loader=FileSystemLoader(str(TEMPLATES_DIR)),
@@ -59,6 +143,7 @@ def _jinja_env() -> Environment:
     )
     env.filters["quick_tune_band_anchor"] = quick_tune_band_anchor_id
     env.filters["resolve_regatta_path"] = resolve_regatta_relpath
+    env.filters["tidal_bullets"] = format_tidal_bullets
     return env
 
 
@@ -307,20 +392,36 @@ def _render_weather_markdown(briefing: RegattaBriefing) -> list[str]:
     return lines
 
 
-def _render_tidal_markdown(briefing: RegattaBriefing) -> list[str]:
+def _render_tidal_markdown(
+    briefing: RegattaBriefing,
+    *,
+    regatta_asset_prefix: str = "../",
+) -> list[str]:
     if not briefing.tidal_current_briefing:
         return []
     tb = briefing.tidal_current_briefing
-    mode_tag = (
-        "Tide-Primary Mode"
-        if tb.tactical_weighting == "tide_primary_current_summary"
-        else "Local Current + Tide"
-    )
+    if tb.tactical_weighting == "bathymetry_modeled_current":
+        mode_tag = "Bathymetry-Modeled Currents (Estimate)"
+    elif tb.tactical_weighting == "tide_primary_current_summary":
+        mode_tag = "Tide-Primary Mode"
+    else:
+        mode_tag = "Local Current + Tide"
     lines: list[str] = [
         f"## Tactical Tide & Current Brief ({tb.race_date} · {tb.window_start_hhmm}–{tb.window_end_hhmm} · {mode_tag})",
         "",
     ]
-    if tb.tactical_weighting == "tide_primary_current_summary":
+    if tb.tactical_weighting == "bathymetry_modeled_current" and tb.modeled_currents is not None:
+        mc = tb.modeled_currents
+        lines.extend(
+            [
+                f"> **Bathymetry-Modeled Current Estimate (`{mc.dem_source}`, `{mc.regime}`):** "
+                f"Deep channel avg **{mc.deep_channel_mean_kts:.2f} kt** vs. shallow nearshore avg **{mc.shallow_mean_kts:.2f} kt** "
+                f"(**~{mc.shoreline_relief_pct:.0f}% shallow current relief**; deep channel turns ~**{mc.turn_lag_spread_min:.0f} min** later than shallows). "
+                f"{mc.disclaimer}",
+                "",
+            ]
+        )
+    elif tb.tactical_weighting == "tide_primary_current_summary":
         dist_txt = (
             f"{tb.nearest_current_distance_nm:.2f} nm"
             if tb.nearest_current_distance_nm is not None
@@ -361,42 +462,62 @@ def _render_tidal_markdown(briefing: RegattaBriefing) -> list[str]:
 
     if tb.tactical_analysis:
         ta = tb.tactical_analysis
-        if ta.race_window_timeline:
+
+        def _append_tidal_section(heading: str, content: str) -> None:
+            bullets = format_tidal_bullets(content)
+            if not bullets:
+                return
+            lines.extend([heading, ""])
+            for lbl, body in bullets:
+                if lbl:
+                    lines.append(f"- **{lbl}:** {body}")
+                else:
+                    lines.append(f"- {body}")
+            lines.append("")
+
+        _append_tidal_section(f"### 1. Race Window Timeline ({tb.window_start_hhmm}–{tb.window_end_hhmm})", ta.race_window_timeline)
+        _append_tidal_section("### 2. Starting Strategy & Line Bias", ta.starting_strategy_and_line_bias)
+        _append_tidal_section("### 3. Upwind & Downwind Relief / Conveyor Strategy", ta.upwind_downwind_relief_strategy)
+        _append_tidal_section("### 4. Observed vs. Predicted Anomaly Check", ta.observed_vs_predicted_anomaly)
+
+    if tb.modeled_currents is not None:
+        mc = tb.modeled_currents
+        if mc.spot_currents:
             lines.extend(
                 [
-                    f"### 1. Race Window Timeline ({tb.window_start_hhmm}–{tb.window_end_hhmm})",
+                    "### Modeled Currents at Course Marks & Zones (Estimate)",
                     "",
-                    ta.race_window_timeline,
-                    "",
+                    "| Mark / Zone | Depth | Start | Mid-Race | Finish | Peak | Turn Lag |",
+                    "| --- | --- | --- | --- | --- | --- | --- |",
                 ]
             )
-        if ta.starting_strategy_and_line_bias:
-            lines.extend(
-                [
-                    "### 2. Starting Strategy & Line Bias",
-                    "",
-                    ta.starting_strategy_and_line_bias,
-                    "",
-                ]
-            )
-        if ta.upwind_downwind_relief_strategy:
-            lines.extend(
-                [
-                    "### 3. Upwind & Downwind Relief / Conveyor Strategy",
-                    "",
-                    ta.upwind_downwind_relief_strategy,
-                    "",
-                ]
-            )
-        if ta.observed_vs_predicted_anomaly:
-            lines.extend(
-                [
-                    "### 4. Observed vs. Predicted Anomaly Check",
-                    "",
-                    ta.observed_vs_predicted_anomaly,
-                    "",
-                ]
-            )
+            for sp in mc.spot_currents:
+                by_slot = {s.slot: s for s in sp.samples}
+
+                def _fmt_s(slot_name: str) -> str:
+                    s = by_slot.get(slot_name)
+                    if s is None:
+                        return "—"
+                    if s.set_deg is None or s.speed_kts < 0.02:
+                        return f"{s.speed_kts:.2f} kt (Slack)"
+                    return f"{s.speed_kts:.2f} kt @ {s.set_deg:.0f}°T ({s.set_cardinal})"
+
+                peak_s = f"{sp.peak_speed_kts:.2f} kt ({sp.peak_time_label})" if sp.peak_time_label else f"{sp.peak_speed_kts:.2f} kt"
+                lines.append(
+                    f"| {sp.name} | {sp.depth_m:.1f} m ({sp.depth_ft:.0f} ft) | "
+                    f"{_fmt_s('start')} | {_fmt_s('mid')} | {_fmt_s('finish')} | {peak_s} | ~{sp.turn_lag_min:.0f} min |"
+                )
+            lines.append("")
+        if mc.snapshot_images:
+            lines.extend(["### Modeled Current Map Snapshots", ""])
+            for snap in mc.snapshot_images:
+                img_href = resolve_regatta_relpath(snap.image_path, regatta_asset_prefix)
+                lines.append(f"#### {snap.title}")
+                lines.append("")
+                lines.append(f"![{snap.title}]({img_href})")
+                if snap.caption:
+                    lines.append(f"*{snap.caption}*")
+                lines.append("")
 
     if tb.tide_events:
         lines.extend(
@@ -813,7 +934,7 @@ def render_briefing_markdown(
         if briefing.next_day_preview:
             lines.extend(["## Next-Day Preview & Lookahead", "", briefing.next_day_preview, ""])
         lines.extend(_render_weather_markdown(briefing))
-        lines.extend(_render_tidal_markdown(briefing))
+        lines.extend(_render_tidal_markdown(briefing, regatta_asset_prefix=regatta_asset_prefix))
         # 6. Post-Race Deadlines & Filing Windows (+ active amendment alerts)
         if briefing.post_race_deadlines:
             lines.extend(["## Post-Race Deadlines & Filing Windows", ""])
@@ -870,7 +991,7 @@ def render_briefing_markdown(
         lines.append("")
 
     lines.extend(_render_weather_markdown(briefing))
-    lines.extend(_render_tidal_markdown(briefing))
+    lines.extend(_render_tidal_markdown(briefing, regatta_asset_prefix=regatta_asset_prefix))
     lines.extend(_render_boat_setup_markdown(briefing))
     lines.extend(_render_strategic_considerations_markdown(briefing))
 
@@ -1774,6 +1895,7 @@ def _has_tides_currents_tables(briefing: RegattaBriefing) -> bool:
         return False
     return bool(
         tb.tide_events
+        or tb.modeled_currents is not None
         or any(cs.max_slack_events or cs.hourly_race_window for cs in tb.current_stations)
     )
 
@@ -1794,6 +1916,7 @@ def render_tides_currents_html(
     """Render standalone HTML page containing tabular NOAA tide and current predictions."""
     env = _jinja_env()
     template = env.get_template("tides_currents.html.j2")
+    regatta_asset_prefix = "../../" if boat_subpath_prefix else "../"
     return template.render(
         briefing=briefing,
         tb=briefing.tidal_current_briefing,
@@ -1806,6 +1929,7 @@ def render_tides_currents_html(
         regatta_hub_href=regatta_hub_href,
         master_hub_href=master_hub_href,
         boat_subpath_prefix=boat_subpath_prefix,
+        regatta_asset_prefix=regatta_asset_prefix,
     )
 
 

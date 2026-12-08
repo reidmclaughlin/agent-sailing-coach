@@ -304,6 +304,23 @@ def _copy_referenced_assets(
             if not ok and miss:
                 missing.append(f"{src_regatta_dir.name}/{norm}")
 
+    # 1b. Referenced modeled current map snapshots (e.g. `../images/currents_...png` -> `images/currents_...png`)
+    if (
+        briefing.tidal_current_briefing
+        and briefing.tidal_current_briefing.modeled_currents
+        and briefing.tidal_current_briefing.modeled_currents.snapshot_images
+    ):
+        for snap in briefing.tidal_current_briefing.modeled_currents.snapshot_images:
+            raw = (snap.image_path or "").strip()
+            if not raw or raw.startswith(("http://", "https://")):
+                continue
+            norm = raw
+            while norm.startswith("../"):
+                norm = norm[3:]
+            ok, miss = _copy_if_within(src_regatta_dir, norm, dst_regatta_dir)
+            if not ok and miss:
+                missing.append(f"{src_regatta_dir.name}/{norm}")
+
     # 2. Referenced feedback files belonging strictly to this boat's briefing
     if briefing.competitor_feedback:
         fb_names: list[str] = list(briefing.competitor_feedback.source_files or [])

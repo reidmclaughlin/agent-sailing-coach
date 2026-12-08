@@ -162,6 +162,57 @@
       padding: 0.85rem 1rem;
       background: #fafcff;
     }
+    .tidal-brief-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 0.95rem;
+      margin-bottom: 1rem;
+    }
+    .tidal-brief-card {
+      border: 1px solid var(--border);
+      border-left: 4px solid var(--ocean);
+      border-radius: 8px;
+      padding: 0.9rem 1.05rem;
+      background: #fafcff;
+    }
+    .tidal-brief-card h3 {
+      margin: 0 0 0.55rem;
+      font-size: 0.96rem;
+      color: var(--navy-900);
+      border-bottom: 1px solid #e2e8f0;
+      padding-bottom: 0.35rem;
+    }
+    .tidal-bullets {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+    }
+    .tidal-bullets li {
+      position: relative;
+      padding: 0.4rem 0 0.4rem 0.9rem;
+      border-bottom: 1px dashed #e2e8f0;
+      font-size: 0.92rem;
+      line-height: 1.55;
+      margin: 0;
+    }
+    .tidal-bullets li:first-child { padding-top: 0.15rem; }
+    .tidal-bullets li:last-child { border-bottom: none; padding-bottom: 0.1rem; }
+    .tidal-bullets li::before {
+      content: "•";
+      position: absolute;
+      left: 0;
+      color: var(--ocean);
+      font-weight: 700;
+    }
+    .tidal-bullet-lead {
+      color: var(--navy-900);
+      font-weight: 700;
+    }
+    @media (max-width: 720px) {
+      .tidal-brief-grid {
+        grid-template-columns: 1fr;
+      }
+    }
     ul {
       margin: 0.35rem 0 0;
       padding-left: 1.2rem;
@@ -1045,7 +1096,9 @@
       <h2>
         Tactical Tide &amp; Current Brief
         <span class="badge">{{ tb.race_date }} &middot; {{ tb.window_start_hhmm }}&ndash;{{ tb.window_end_hhmm }}</span>
-        {% if tb.tactical_weighting == "tide_primary_current_summary" %}
+        {% if tb.tactical_weighting == "bathymetry_modeled_current" %}
+        <span class="badge" style="background: #ccfbf1; color: #115e59;">Bathymetry-Modeled Currents (Estimate)</span>
+        {% elif tb.tactical_weighting == "tide_primary_current_summary" %}
         <span class="badge" style="background: #fef3c7; color: #92400e;">Tide-Primary Mode (&gt; {{ "%.2f"|format(tb.current_proximity_threshold_nm) }} nm)</span>
         {% else %}
         <span class="badge" style="background: #e0f2fe; color: #0369a1;">Local Current (&le; {{ "%.2f"|format(tb.current_proximity_threshold_nm) }} nm)</span>
@@ -1055,7 +1108,16 @@
         {% endif %}
       </h2>
 
-      {% if tb.tactical_weighting == "tide_primary_current_summary" %}
+      {% if tb.tactical_weighting == "bathymetry_modeled_current" and tb.modeled_currents %}
+      {% set mc = tb.modeled_currents %}
+      <div class="alert" style="background: #f0fdfa; border-color: #0d9488; margin: 0.5rem 0 0.85rem;">
+        <strong>Bathymetry-Modeled Race-Area Currents (Estimate):</strong>
+        Deep channel avg <strong>{{ "%.2f"|format(mc.deep_channel_mean_kts) }} kt</strong> vs. shallow nearshore avg
+        <strong>{{ "%.2f"|format(mc.shallow_mean_kts) }} kt</strong>
+        (<strong>~{{ "%.0f"|format(mc.shoreline_relief_pct) }}%</strong> shoreline current relief; deep channel turns ~<strong>{{ "%.0f"|format(mc.turn_lag_spread_min) }} min</strong> later than shallows).
+        <em>Unvalidated model estimate ({{ mc.dem_source }}); confirm actual set/drift on the water before the start.</em>
+      </div>
+      {% elif tb.tactical_weighting == "tide_primary_current_summary" %}
       <div class="alert alert-warn" style="margin: 0.5rem 0 0.85rem;">
         <strong>Tide-Primary Tactical Weighting:</strong>
         Nearest NOAA current prediction station is
@@ -1096,29 +1158,45 @@
 
       {% if tb.tactical_analysis %}
       {% set ta = tb.tactical_analysis %}
-      <div class="logistics-grid" style="margin-bottom: 1rem;">
+      <div class="tidal-brief-grid">
         {% if ta.race_window_timeline %}
-        <div class="logistics-box">
+        <div class="tidal-brief-card">
           <h3>1. Race Window Timeline ({{ tb.window_start_hhmm }}&ndash;{{ tb.window_end_hhmm }})</h3>
-          <p style="margin: 0.25rem 0 0;">{{ ta.race_window_timeline }}</p>
+          <ul class="tidal-bullets">
+            {% for lbl, body in ta.race_window_timeline | tidal_bullets %}
+            <li>{% if lbl %}<span class="tidal-bullet-lead">{{ lbl }}:</span> {% endif %}{{ body }}</li>
+            {% endfor %}
+          </ul>
         </div>
         {% endif %}
         {% if ta.starting_strategy_and_line_bias %}
-        <div class="logistics-box">
+        <div class="tidal-brief-card">
           <h3>2. Starting Strategy &amp; Line Bias</h3>
-          <p style="margin: 0.25rem 0 0;">{{ ta.starting_strategy_and_line_bias }}</p>
+          <ul class="tidal-bullets">
+            {% for lbl, body in ta.starting_strategy_and_line_bias | tidal_bullets %}
+            <li>{% if lbl %}<span class="tidal-bullet-lead">{{ lbl }}:</span> {% endif %}{{ body }}</li>
+            {% endfor %}
+          </ul>
         </div>
         {% endif %}
         {% if ta.upwind_downwind_relief_strategy %}
-        <div class="logistics-box">
+        <div class="tidal-brief-card">
           <h3>3. Upwind &amp; Downwind Relief / Conveyor Strategy</h3>
-          <p style="margin: 0.25rem 0 0;">{{ ta.upwind_downwind_relief_strategy }}</p>
+          <ul class="tidal-bullets">
+            {% for lbl, body in ta.upwind_downwind_relief_strategy | tidal_bullets %}
+            <li>{% if lbl %}<span class="tidal-bullet-lead">{{ lbl }}:</span> {% endif %}{{ body }}</li>
+            {% endfor %}
+          </ul>
         </div>
         {% endif %}
         {% if ta.observed_vs_predicted_anomaly %}
-        <div class="logistics-box">
+        <div class="tidal-brief-card">
           <h3>4. Observed vs. Predicted Anomaly Check</h3>
-          <p style="margin: 0.25rem 0 0;">{{ ta.observed_vs_predicted_anomaly }}</p>
+          <ul class="tidal-bullets">
+            {% for lbl, body in ta.observed_vs_predicted_anomaly | tidal_bullets %}
+            <li>{% if lbl %}<span class="tidal-bullet-lead">{{ lbl }}:</span> {% endif %}{{ body }}</li>
+            {% endfor %}
+          </ul>
         </div>
         {% endif %}
       </div>
@@ -1127,11 +1205,15 @@
       {% if tides_currents_page_href %}
       <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.65rem; background: #f8fbff; border: 1px solid var(--border); border-radius: 8px; padding: 0.75rem 0.95rem; margin: 0.75rem 0 0.75rem;">
         <div>
-          <strong>Tides &amp; Currents Tabular Details</strong>
+          <strong>{% if tb.modeled_currents %}Tides, Modeled Current Maps &amp; Mark Details{% else %}Tides &amp; Currents Tabular Details{% endif %}</strong>
           <div style="font-size: 0.85rem; color: var(--muted); margin-top: 0.2rem;">
             {{ tb.tide_events | length }} tide prediction{% if tb.tide_events | length != 1 %}s{% endif %} (MLLW)
+            {% if tb.modeled_currents %}
+            &middot; {{ tb.modeled_currents.snapshot_images | length }} hourly current map{% if tb.modeled_currents.snapshot_images | length != 1 %}s{% endif %}
+            &middot; {{ tb.modeled_currents.spot_currents | length }} modeled mark/zone spot{% if tb.modeled_currents.spot_currents | length != 1 %}s{% endif %}
+            {% endif %}
             {% if tb.current_stations %}
-            &middot; {{ tb.current_stations | length }} current station{% if tb.current_stations | length != 1 %}s{% endif %}
+            &middot; {{ tb.current_stations | length }} NOAA current station{% if tb.current_stations | length != 1 %}s{% endif %}
             ({% for cs in tb.current_stations %}{{ cs.station.name }}{% if not loop.last %}, {% endif %}{% endfor %})
             {% endif %}
           </div>

@@ -222,6 +222,34 @@
       color: var(--muted);
       margin-top: 0.75rem;
     }
+    .current-maps-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 0.9rem;
+    }
+    .current-map-card {
+      margin: 0;
+      background: #f8fbff;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0.65rem;
+    }
+    .current-map-title {
+      color: var(--navy-900);
+      font-size: 0.96rem;
+      font-weight: 700;
+      margin: 0 0 0.2rem;
+    }
+    .current-map-sub {
+      font-size: 0.8rem;
+      color: var(--muted);
+      margin: 0 0 0.45rem;
+    }
+    @media (max-width: 720px) {
+      .current-maps-grid {
+        grid-template-columns: 1fr;
+      }
+    }
     footer {
       margin-top: 1.5rem;
       padding-top: 1rem;
@@ -274,7 +302,11 @@
       </div>
 
       <span class="phase-pill">NOAA Tides &amp; Currents Details</span>
-      {% if tb.tactical_weighting == "tide_primary_current_summary" %}
+      {% if tb.tactical_weighting == "bathymetry_modeled_current" %}
+      <span class="phase-pill" style="background: #0f766e; border-color: #5eead4; margin-left: 0.4rem;">
+        Bathymetry-Modeled Currents (Estimate)
+      </span>
+      {% elif tb.tactical_weighting == "tide_primary_current_summary" %}
       <span class="phase-pill" style="background: #b45309; border-color: #fcd34d; margin-left: 0.4rem;">
         Tide-Primary Mode (&gt; {{ "%.2f"|format(tb.current_proximity_threshold_nm) }} nm)
       </span>
@@ -321,7 +353,19 @@
       <span class="page-tabs-note">NOAA tide predictions, current turns, and race-window hourly curves</span>
     </nav>
 
-    {% if tb.tactical_weighting == "tide_primary_current_summary" %}
+    {% if tb.tactical_weighting == "bathymetry_modeled_current" and tb.modeled_currents %}
+    {% set mc = tb.modeled_currents %}
+    <div class="alert" style="background: #f0fdfa; border-color: #0d9488;">
+      <strong>Bathymetry-Modeled Race-Area Currents (Estimate):</strong>
+      Nearest NOAA current station is
+      {% if tb.nearest_current_distance_nm is not none %}<strong>{{ "%.2f"|format(tb.nearest_current_distance_nm) }} nm</strong>{% else %}unavailable{% endif %}
+      from the course (&gt; {{ "%.2f"|format(tb.current_proximity_threshold_nm) }} nm).
+      The spatial current maps and mark table below solve a 2D bathymetry conductance model ({{ mc.dem_source }}) driven by NOAA 6-minute tides
+      {% if mc.tide_station_id %}(<code>{{ mc.tide_station_id }}</code>){% endif %}
+      {% if mc.bay_current_station_id %} and regional Bay current forcing (<code>{{ mc.bay_current_station_id }}</code>){% endif %}.
+      <strong>Planning illustration only (not validated by an in-course meter, not for navigation)</strong> &mdash; confirm actual set/drift on the water before the start.
+    </div>
+    {% elif tb.tactical_weighting == "tide_primary_current_summary" %}
     <div class="alert alert-warn">
       <strong>Tide-Primary Tactical Weighting:</strong>
       Nearest NOAA current prediction station is
@@ -359,6 +403,91 @@
         {% endif %}
       </div>
     </section>
+
+    {% if tb.modeled_currents %}
+    {% set mc = tb.modeled_currents %}
+    {% if mc.snapshot_images %}
+    <section class="card" id="modeled-current-maps">
+      <h2>
+        Hourly Modeled Current Maps
+        <span class="badge" style="background: #ccfbf1; color: #115e59;">{{ mc.area_name or "Racing Area" }}</span>
+        <span class="badge">{{ mc.snapshot_images | length }} hourly charts</span>
+      </h2>
+      <p class="weather-meta-note" style="margin-top: 0; margin-bottom: 0.85rem;">
+        Arrows show modeled water movement (set direction) shaded by speed (0&ndash;1.0+ kt) over NOAA NCEI bathymetry depths. Click any chart to open full size.
+        Deep channel avg <strong>{{ "%.2f"|format(mc.deep_channel_mean_kts) }} kt</strong> vs. shallow nearshore avg
+        <strong>{{ "%.2f"|format(mc.shallow_mean_kts) }} kt</strong>
+        (<strong>~{{ "%.0f"|format(mc.shoreline_relief_pct) }}%</strong> relief; deep channel turns ~<strong>{{ "%.0f"|format(mc.turn_lag_spread_min) }} min</strong> later than shallows).
+      </p>
+      <div class="current-maps-grid">
+        {% for snap in mc.snapshot_images %}
+        {% set snap_href = snap.image_path | resolve_regatta_path(regatta_asset_prefix | default('../')) %}
+        <figure class="current-map-card">
+          <div class="current-map-title">{{ snap.title }}</div>
+          <div class="current-map-sub">{{ snap.stage_label }}{% if snap.tide_height_ft is not none %} &middot; Tide {{ "%.2f"|format(snap.tide_height_ft) }} ft MLLW ({{ snap.tide_trend }}){% endif %}</div>
+          <a href="{{ snap_href }}" target="_blank" rel="noopener" title="Open full-size current map">
+            <img
+              src="{{ snap_href }}"
+              alt="{{ snap.title }}"
+              style="display: block; width: 100%; height: auto; border: 1px solid var(--border); border-radius: 6px; background: #ffffff;"
+              loading="lazy"
+            />
+          </a>
+        </figure>
+        {% endfor %}
+      </div>
+    </section>
+    {% endif %}
+
+    {% if mc.spot_currents %}
+    <section class="card" id="modeled-mark-currents">
+      <h2>
+        Modeled Currents at Course Marks &amp; Zones (Estimate)
+        <span class="badge">{{ mc.spot_currents | length }} spots</span>
+      </h2>
+      <div class="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>Mark / Zone</th>
+              <th>Depth</th>
+              <th>Start</th>
+              <th>Mid-Race</th>
+              <th>Finish</th>
+              <th>Window Peak</th>
+              <th>Turn Lag</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for sp in mc.spot_currents %}
+            {% set ns = namespace(start=None, mid=None, finish=None) %}
+            {% for s in sp.samples %}
+              {% if s.slot == "start" %}{% set ns.start = s %}{% endif %}
+              {% if s.slot == "mid" %}{% set ns.mid = s %}{% endif %}
+              {% if s.slot == "finish" %}{% set ns.finish = s %}{% endif %}
+            {% endfor %}
+            <tr>
+              <td><strong>{{ sp.name }}</strong></td>
+              <td>{{ "%.1f"|format(sp.depth_m) }} m ({{ "%.0f"|format(sp.depth_ft) }} ft)</td>
+              <td>{% if ns.start %}{{ "%.2f"|format(ns.start.speed_kts) }} kt{% if ns.start.set_deg is not none %} @ {{ "%.0f"|format(ns.start.set_deg) }}&deg;T ({{ ns.start.set_cardinal }}){% else %} (Slack){% endif %}{% else %}&mdash;{% endif %}</td>
+              <td>{% if ns.mid %}{{ "%.2f"|format(ns.mid.speed_kts) }} kt{% if ns.mid.set_deg is not none %} @ {{ "%.0f"|format(ns.mid.set_deg) }}&deg;T ({{ ns.mid.set_cardinal }}){% else %} (Slack){% endif %}{% else %}&mdash;{% endif %}</td>
+              <td>{% if ns.finish %}{{ "%.2f"|format(ns.finish.speed_kts) }} kt{% if ns.finish.set_deg is not none %} @ {{ "%.0f"|format(ns.finish.set_deg) }}&deg;T ({{ ns.finish.set_cardinal }}){% else %} (Slack){% endif %}{% else %}&mdash;{% endif %}</td>
+              <td>{{ "%.2f"|format(sp.peak_speed_kts) }} kt{% if sp.peak_time_label %} ({{ sp.peak_time_label }}){% endif %}</td>
+              <td>~{{ "%.0f"|format(sp.turn_lag_min) }} min</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      <p class="weather-meta-note">
+        <strong>Model parameters:</strong> {{ mc.dem_source }} (~{{ "%.0f"|format(mc.grid_resolution_m) }} m grid, {{ mc.wet_cell_count }} wet cells)
+        &middot; Deep-channel turn lag: {{ "%.0f"|format(mc.deep_channel_lag_min) }} min
+        {% if mc.upstream_area_km2 is not none %}&middot; Upstream tidal area: {{ "%.1f"|format(mc.upstream_area_km2) }} km&sup2; ({{ mc.upstream_area_source }}){% endif %}
+        &middot; {{ mc.disclaimer }}
+      </p>
+    </section>
+    {% endif %}
+    {% endif %}
 
     {% if tb.tide_events %}
     <section class="card" id="tide-predictions">

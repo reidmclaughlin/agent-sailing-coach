@@ -462,6 +462,171 @@ class LiveCurrentObservation(BaseModel):
     bin_number: int = Field(default=1, description="PORTS acoustic bin number queried (default 1).")
 
 
+class CourseMarkLocation(BaseModel):
+    """A resolved geographic coordinate for a race course mark or probe zone."""
+
+    mark_id: str = Field(description="Short mark identifier (e.g., '1', '13', 'X1', 'Main Channel').")
+    name: str = Field(default="", description="Human-readable mark or zone label.")
+    latitude: float = Field(description="Signed decimal latitude (-90 to 90).")
+    longitude: float = Field(description="Signed decimal longitude (-180 to 180).")
+    source: Literal["document_coord", "noaa_enc", "relative_offset", "config_override", "auto_zone"] = Field(
+        default="noaa_enc",
+        description="How the mark coordinates were resolved.",
+    )
+    raw_reference: str = Field(default="", description="Original SI text snippet or ENC feature reference.")
+
+
+class CourseAreaSpec(BaseModel):
+    """Resolved spatial bounding box, marks, and optional hydraulic overrides for a regatta racing area."""
+
+    regatta_slug: str = Field(default="", description="Regatta directory slug.")
+    area_name: str = Field(default="", description="Human-readable racing area or waterway name.")
+    boat_class_focus: str | None = Field(
+        default=None,
+        description="Optional class focus used to select a specific racing circle when SIs split circles by class.",
+    )
+    min_lat: float = Field(description="Southern bounding box latitude in signed decimal degrees.")
+    max_lat: float = Field(description="Northern bounding box latitude in signed decimal degrees.")
+    min_lon: float = Field(description="Western bounding box longitude in signed decimal degrees.")
+    max_lon: float = Field(description="Eastern bounding box longitude in signed decimal degrees.")
+    marks: list[CourseMarkLocation] = Field(
+        default_factory=list,
+        description="Resolved race course marks within or anchoring the bounding box.",
+    )
+    upstream_area_km2: float | None = Field(
+        default=None,
+        description="Optional explicit upstream tidal basin area in km^2 (overrides auto coarse DEM estimation).",
+    )
+    deep_channel_lag_min: float = Field(
+        default=60.0,
+        description="Maximum deep-channel current turn lag in minutes (saturating near 12 m depth).",
+    )
+    bbox_source: Literal["config_override", "si_marks", "si_coords", "venue_fallback"] = Field(
+        default="venue_fallback",
+        description="How the racing area bounding box was derived.",
+    )
+    warnings: list[str] = Field(default_factory=list, description="Non-fatal warnings during course area resolution.")
+
+
+class ModeledVectorSample(BaseModel):
+    """Modeled current vector at a specific local race-window timestamp."""
+
+    slot: Literal["start", "mid", "finish"] = Field(description="Race-window snapshot slot: start, mid, or finish.")
+    timestamp: str = Field(description="ISO-8601 timestamp with explicit local timezone offset.")
+    local_time_label: str = Field(default="", description="Human-readable local time label (e.g., '12:00 EST').")
+    speed_kts: float = Field(description="Modeled current speed in knots (>= 0).")
+    set_deg: float | None = Field(
+        default=None,
+        description="Modeled current set direction in degrees true (direction water flows TOWARD), null when slack.",
+    )
+    set_cardinal: str = Field(default="", description="16-point compass set direction (e.g., 'NW', 'ESE').")
+    stage: Literal["flood", "ebb", "slack"] = Field(default="slack", description="Local flow stage at this spot.")
+
+
+class ModeledSpotCurrent(BaseModel):
+    """Race-window modeled current summary for one course mark or channel/shoreline probe zone."""
+
+    name: str = Field(description="Human-readable mark or zone name.")
+    mark_id: str = Field(default="", description="Short mark label if this spot corresponds to a course mark.")
+    latitude: float = Field(description="Signed decimal latitude.")
+    longitude: float = Field(description="Signed decimal longitude.")
+    depth_m: float = Field(description="Modeled bathymetry water depth in meters.")
+    depth_ft: float = Field(description="Modeled bathymetry water depth in feet.")
+    turn_lag_min: float = Field(default=0.0, description="Depth-dependent turn lag in minutes at this location.")
+    samples: list[ModeledVectorSample] = Field(
+        default_factory=list,
+        description="Ordered Start, Mid-Race, and Finish modeled current vectors.",
+    )
+    peak_speed_kts: float = Field(default=0.0, description="Peak modeled speed (kt) during the race window.")
+    peak_time_label: str = Field(default="", description="Local time label of peak modeled speed in the race window.")
+    local_slack_time_label: str = Field(
+        default="",
+        description="Local time label of modeled slack/minimum speed during the race window, if any.",
+    )
+
+
+class ModeledCurrentSnapshotRef(BaseModel):
+    """Reference to a rendered static PNG current map snapshot for an hour in the race window."""
+
+    slot: str = Field(description="Snapshot slot identifier (e.g., '1200', '1300', or legacy 'start'/'mid'/'finish').")
+    title: str = Field(description="Human-readable date and time title above the image (e.g., '2026-12-13 — 12:00 EST').")
+    timestamp: str = Field(description="ISO-8601 timestamp with explicit local timezone offset.")
+    local_time_label: str = Field(default="", description="Human-readable local time label.")
+    tide_height_ft: float | None = Field(default=None, description="NOAA predicted tide height (ft MLLW) at snapshot.")
+    tide_trend: str = Field(default="", description="Tide trend at snapshot ('rising', 'falling', or 'slack').")
+    stage_label: str = Field(default="", description="Concise flow stage description at snapshot time.")
+    image_path: str = Field(
+        description="Relative path from briefings/ to the PNG snapshot (e.g., '../images/currents_2026-12-06_abcd1234_start.png')."
+    )
+    caption: str = Field(default="", description="Short caption explaining the snapshot.")
+
+
+class ModeledCurrentFieldSummary(BaseModel):
+    """Complete deterministic output of the 2D bathymetry current model for a race window."""
+
+    model_version: str = Field(default="bathymetry_h53_v1", description="Hydraulic model identifier.")
+    dem_source: str = Field(default="NOAA NCEI DEM_all", description="Source bathymetry DEM service.")
+    regime: Literal["estuary_river", "open_bay_blended"] = Field(
+        default="estuary_river",
+        description="Detected domain hydraulic regime.",
+    )
+    area_name: str = Field(default="", description="Racing area name covered by this model.")
+    bbox: tuple[float, float, float, float] = Field(
+        description="Modeled bounding box as (min_lon, min_lat, max_lon, max_lat)."
+    )
+    grid_resolution_m: float = Field(description="Approximate grid cell size in meters.")
+    wet_cell_count: int = Field(description="Number of active connected wet cells in the PDE domain.")
+    tide_station_id: str = Field(default="", description="NOAA tide station ID used for 6-minute rate forcing.")
+    bay_current_station_id: str = Field(
+        default="",
+        description="NOAA current prediction station ID used for open-boundary regional forcing.",
+    )
+    upstream_area_km2: float | None = Field(
+        default=None,
+        description="Upstream tidal basin area (km^2) applied at inland river boundary, if any.",
+    )
+    upstream_area_source: Literal["config", "auto_coarse_dem", "none"] = Field(
+        default="none",
+        description="Source of upstream_area_km2.",
+    )
+    deep_channel_lag_min: float = Field(
+        default=60.0,
+        description="Configured deep-channel turn lag (minutes) applied to depth-dependent lag curve.",
+    )
+    shallow_mean_kts: float = Field(
+        default=0.0,
+        description="Mean race-window speed (kt) across shallow nearshore water (0.5–2.5 m).",
+    )
+    deep_channel_mean_kts: float = Field(
+        default=0.0,
+        description="Mean race-window speed (kt) across deep channel water (top depth quartile).",
+    )
+    shoreline_relief_pct: float = Field(
+        default=0.0,
+        description="Estimated percentage current speed reduction in shallow water vs. deep channel.",
+    )
+    turn_lag_spread_min: float = Field(
+        default=0.0,
+        description="Difference in turn lag (minutes) between deep channel and shallow nearshore water.",
+    )
+    spot_currents: list[ModeledSpotCurrent] = Field(
+        default_factory=list,
+        description="Modeled race-window current summaries at resolved course marks and channel/shoreline zones.",
+    )
+    snapshot_images: list[ModeledCurrentSnapshotRef] = Field(
+        default_factory=list,
+        description="Static PNG current map snapshots (Start, Mid-Race, Finish) for the detailed Tides & Currents page.",
+    )
+    disclaimer: str = Field(
+        default=(
+            "Bathymetry-modeled current estimates (unvalidated by an in-course meter; planning illustration only, "
+            "not for navigation). Confirm actual set/drift on the water before the start."
+        ),
+        description="Explicit model-estimate caveat.",
+    )
+    warnings: list[str] = Field(default_factory=list, description="Non-fatal warnings from DEM, ENC, or solver steps.")
+
+
 class TacticalTideCurrentAnalysis(BaseModel):
     """Four-section Tactical Tide & Current Brief."""
 
@@ -508,12 +673,21 @@ class TidalCurrentBriefing(BaseModel):
         default=None,
         description="Haversine distance in nautical miles to the nearest NOAA current prediction station.",
     )
-    tactical_weighting: Literal["current_and_tide", "tide_primary_current_summary"] = Field(
+    tactical_weighting: Literal[
+        "current_and_tide",
+        "bathymetry_modeled_current",
+        "tide_primary_current_summary",
+    ] = Field(
         default="current_and_tide",
         description=(
             "Tactical synthesis weighting: 'current_and_tide' when a current station is within 0.25 nm; "
-            "'tide_primary_current_summary' when all current stations are > 0.25 nm away."
+            "'bathymetry_modeled_current' when no station is within 0.25 nm and a boat-briefing 2D bathymetry "
+            "current model is available; 'tide_primary_current_summary' otherwise."
         ),
+    )
+    modeled_currents: ModeledCurrentFieldSummary | None = Field(
+        default=None,
+        description="Optional 2D bathymetry-modeled spatial current summary and static map snapshots (boat briefings).",
     )
     live_nowcast: LiveCurrentObservation | None = Field(
         default=None,
