@@ -924,6 +924,196 @@ class BoatSetupBriefing(BaseModel):
     )
 
 
+class TelemetryTrackMapRef(BaseModel):
+    """Reference to a rendered static PNG GPS track map for a race."""
+
+    race_label: str = ""
+    title: str = ""
+    image_path: str = ""
+    caption: str = ""
+
+
+class TelemetryChartPoint(BaseModel):
+    """Downsampled time-series telemetry point for interactive SVG charts."""
+
+    elapsed_sec: float = 0.0
+    local_time_label: str = ""
+    sog_kts: float = 0.0
+    hdg_true: float = 0.0
+    cog: float = 0.0
+    drift_deg: float | None = None
+    heel: float = 0.0
+    trim: float = 0.0
+    leg_label: str = ""
+    latitude: float | None = None
+    longitude: float | None = None
+
+
+class TelemetryMarkRounding(BaseModel):
+    """Detected closest approach / rounding of a resolved course mark."""
+
+    mark_id: str
+    mark_name: str = ""
+    timestamp: str = ""
+    local_time_label: str = ""
+    elapsed_sec: float = 0.0
+    distance_m: float = 0.0
+    sog_kts: float = 0.0
+    hdg_true: float = 0.0
+
+
+class TelemetryManeuver(BaseModel):
+    """Detected tack, gybe, mark rounding, or major course change."""
+
+    timestamp: str
+    local_time_label: str = ""
+    elapsed_sec: float = 0.0
+    maneuver_type: Literal["tack", "gybe", "mark_rounding", "course_change"] = "tack"
+    mark_id: str = ""
+    hdg_before: float = 0.0
+    hdg_after: float = 0.0
+    turn_angle_deg: float = 0.0
+    entry_sog_kts: float = 0.0
+    min_sog_kts: float = 0.0
+    exit_sog_kts: float = 0.0
+    speed_loss_kts: float = 0.0
+    recovery_sec: float | None = None
+    heel_before: float = 0.0
+    heel_after: float = 0.0
+
+
+class TelemetryLegSummary(BaseModel):
+    """Leg-by-leg performance summary between detected marks or start/finish."""
+
+    leg_number: int
+    leg_label: str
+    start_time_label: str = ""
+    end_time_label: str = ""
+    duration_sec: float = 0.0
+    distance_sailed_nm: float = 0.0
+    rhumb_distance_nm: float | None = None
+    distance_ratio: float | None = None
+    avg_sog_kts: float = 0.0
+    p90_sog_kts: float = 0.0
+    max_sog_kts: float = 0.0
+    pct_above_target: float | None = None
+    avg_abs_heel_deg: float = 0.0
+    p90_abs_heel_deg: float = 0.0
+    avg_trim_deg: float = 0.0
+    median_drift_deg: float | None = None
+    maneuvers_count: int = 0
+
+
+class TelemetryStartMetrics(BaseModel):
+    """Start-window execution metrics (-60s to +60s around race start)."""
+
+    start_timestamp: str = ""
+    local_start_label: str = ""
+    sog_at_start_kts: float = 0.0
+    pre_start_min_sog_kts: float = 0.0
+    pre_start_max_sog_kts: float = 0.0
+    sog_plus_30s_kts: float = 0.0
+    accel_30s_kts: float = 0.0
+    hdg_at_start: float = 0.0
+    drift_at_start_deg: float | None = None
+    anomaly_flag: str = ""
+    notes: str = ""
+
+
+class TelemetryRaceSummary(BaseModel):
+    """Deterministic per-race analytics reconstructed from Vakaros GPS/IMU telemetry."""
+
+    race_index: int
+    race_label: str
+    course_name: str = ""
+    marks_sequence: list[str] = Field(default_factory=list)
+    detection_source: Literal["auto", "sidecar"] = "auto"
+    start_timestamp: str
+    finish_timestamp: str
+    start_local_label: str = ""
+    finish_local_label: str = ""
+    duration_sec: float = 0.0
+    distance_sailed_nm: float = 0.0
+    rhumb_distance_nm: float | None = None
+    distance_ratio: float | None = None
+    avg_sog_kts: float = 0.0
+    p90_sog_kts: float = 0.0
+    max_sog_kts: float = 0.0
+    target_speed_kts: float | None = None
+    pct_above_target: float | None = None
+    avg_abs_heel_deg: float = 0.0
+    p90_abs_heel_deg: float = 0.0
+    port_board_pct: float = 0.0
+    stbd_board_pct: float = 0.0
+    port_avg_sog_kts: float | None = None
+    stbd_avg_sog_kts: float | None = None
+    avg_trim_deg: float = 0.0
+    median_abs_drift_deg: float | None = None
+    max_abs_drift_deg: float | None = None
+    tacks_count: int = 0
+    gybes_count: int = 0
+    roundings_count: int = 0
+    avg_tack_speed_loss_kts: float | None = None
+    avg_tack_recovery_sec: float | None = None
+    start_metrics: TelemetryStartMetrics | None = None
+    mark_roundings: list[TelemetryMarkRounding] = Field(default_factory=list)
+    legs: list[TelemetryLegSummary] = Field(default_factory=list)
+    maneuvers: list[TelemetryManeuver] = Field(default_factory=list)
+    chart_points: list[TelemetryChartPoint] = Field(default_factory=list)
+    track_map: TelemetryTrackMapRef | None = None
+    notes: str = ""
+
+
+class TelemetryDockBreak(BaseModel):
+    """Detected stationary/dock break excluded from active racing averages."""
+
+    start_local_label: str
+    end_local_label: str
+    duration_min: float
+    latitude: float
+    longitude: float
+
+
+class RaceTelemetryBriefing(BaseModel):
+    """Complete deterministic post-race Vakaros telemetry payload plus coach synthesis."""
+
+    source_system: str = "Vakaros Atlas"
+    boat_name: str = ""
+    race_date: str = ""
+    timezone: str = "America/New_York"
+    source_files: list[str] = Field(default_factory=list)
+    sidecar_used: bool = False
+    sidecar_file: str = ""
+    recording_start: str = ""
+    recording_end: str = ""
+    recording_duration_min: float = 0.0
+    sample_rate_hz: float = 2.0
+    total_samples: int = 0
+    total_distance_nm: float = 0.0
+    active_racing_min: float = 0.0
+    racing_distance_nm: float = 0.0
+    overall_avg_sog_kts: float = 0.0
+    overall_max_sog_kts: float = 0.0
+    total_maneuvers: int = 0
+    avg_tack_speed_loss_kts: float | None = None
+    peak_abs_drift_deg: float | None = None
+    target_speed_kts: float | None = None
+    dock_breaks: list[TelemetryDockBreak] = Field(default_factory=list)
+    races: list[TelemetryRaceSummary] = Field(default_factory=list)
+    headline_summary: str = ""
+    execution_highlights: list[str] = Field(default_factory=list)
+    coaching_observations: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+
+
+class RaceTelemetryCommentaryDraft(BaseModel):
+    """Slim Stage 2 LLM schema for post-race telemetry commentary."""
+
+    headline_summary: str = ""
+    execution_highlights: list[str] = Field(default_factory=list)
+    coaching_observations: list[str] = Field(default_factory=list)
+
+
 class RegattaBriefing(BaseModel):
     """Top-level structured output generated by the Gemini Morning Briefing Agent."""
 
@@ -1003,6 +1193,13 @@ class RegattaBriefing(BaseModel):
         description=(
             "Post-race review measuring execution against Day N's morning written race plan and process goals "
             "(populated for end_of_day briefings when a same-day pre_day plan exists)."
+        ),
+    )
+    race_telemetry: RaceTelemetryBriefing | None = Field(
+        default=None,
+        description=(
+            "Deterministic Vakaros GPS/IMU post-race telemetry summary, leg/maneuver metrics, track maps, "
+            "and coaching commentary (populated for end_of_day boat briefings when telemetry exists)."
         ),
     )
     next_day_logistics: LogisticsChecklist = Field(
@@ -1087,6 +1284,7 @@ class RegattaBriefingSynthesis(BaseModel):
     boat_setup_commentary: BoatSetupCommentaryDraft | None = None
     strategic_considerations: StrategicConsiderationsDraft | None = None
     plan_execution_review: PlanExecutionReviewDraft | None = None
+    telemetry_commentary: RaceTelemetryCommentaryDraft | None = None
     next_day_logistics: LogisticsChecklist
     action_items: list[str] = Field(default_factory=list)
     results_recap: list[DivisionStandingSummary] = Field(default_factory=list)
@@ -1169,6 +1367,7 @@ class RegattaBriefingSynthesis(BaseModel):
             boat_setup_briefing=None,
             strategic_considerations=strategic_considerations,
             plan_execution_review=plan_execution_review,
+            race_telemetry=None,
             next_day_logistics=self.next_day_logistics,
             action_items=list(self.action_items),
             results_recap=list(self.results_recap),

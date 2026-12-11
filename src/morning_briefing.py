@@ -22,6 +22,7 @@ from src.briefing.scheduler import (
     build_full_schedule,
     resolve_auto_briefing,
     resolve_explicit_request,
+    validate_briefing_request,
 )
 from src.models.briefing import RaceDaySchedule, RegattaBriefing, RegattaScheduleExtraction
 from src.models.regatta import RegattaInput, load_regattas_from_csv
@@ -151,7 +152,19 @@ def _print_briefing_summary(
             rev_parts.append(f"vs. {rev.source_pre_day_file}")
         if rev_parts:
             table.add_row("Plan Review", " · ".join(rev_parts))
+    if briefing.race_telemetry:
+        rt = briefing.race_telemetry
+        rt_parts = [
+            f"{len(rt.races)} race(s)",
+            f"{rt.racing_distance_nm:.2f} nm",
+            f"avg {rt.overall_avg_sog_kts:.2f} / peak {rt.overall_max_sog_kts:.1f} kt",
+        ]
+        if rt.sidecar_used:
+            rt_parts.append("sidecar overrides")
+        table.add_row("Race Telemetry", " · ".join(rt_parts))
     table.add_row("HTML Report", str(paths["html"]))
+    if "telemetry_html" in paths:
+        table.add_row("Telemetry Details", str(paths["telemetry_html"]))
     if "race_plan_html" in paths:
         table.add_row("Written Race Plan", str(paths["race_plan_html"]))
     if "forecast_timeline_html" in paths:
@@ -186,6 +199,7 @@ def run_for_regatta(
     dry_run_schedule: bool = False,
     verbose: bool = False,
     quiet: bool = False,
+    telemetry_file: Path | None = None,
 ) -> list[dict[str, Path]]:
     """Resolve schedule & generate requested briefing(s) for a single regatta."""
     provider = get_provider(regatta.provider)
@@ -215,7 +229,7 @@ def run_for_regatta(
     needs_schedule = (
         phase in ("auto", "all")
         or (day_number is not None and not target_date)
-        or (phase == "end_of_day" and not cached_race_days)
+        or (phase in ("pre_day", "end_of_day") and not cached_race_days)
     )
     if needs_schedule:
         progress.info("Resolving multi-day racing schedule from official documents...")
@@ -234,14 +248,18 @@ def run_for_regatta(
     elif phase == "all":
         requests = build_full_schedule(race_days)
     else:
-        requests = [
-            resolve_explicit_request(
-                phase=phase,  # type: ignore[arg-type]
-                race_days=race_days,
-                target_date=target_date,
-                day_number=day_number,
-            )
-        ]
+        explicit_req = resolve_explicit_request(
+            phase=phase,  # type: ignore[arg-type]
+            race_days=race_days,
+            target_date=target_date,
+            day_number=day_number,
+        )
+        skip_reason = validate_briefing_request(explicit_req, race_days, as_of=as_of)
+        if skip_reason:
+            if not quiet:
+                console.print(f"[yellow]Skipping {regatta.name}:[/yellow] {skip_reason}")
+            return []
+        requests = [explicit_req]
 
     if dry_run_schedule:
         sched_table = Table(title=f"Planned Briefings — {regatta.name}")
@@ -280,6 +298,7 @@ def run_for_regatta(
             progress=briefing_progress,
             race_days=race_days,
             as_of=as_of,
+            telemetry_file=telemetry_file,
         )
         t_render = time.monotonic()
         paths = write_briefing_outputs(briefing, briefings_dir, stem=stem, boat_slug=boat_slug)
@@ -360,6 +379,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--boat-name",
         default=None,
         help="Optional boat name highlight override (e.g., 'Patriot').",
+    )
+    parser.add_argument(
+        "--telemetry-file",
+        default=None,
+        type=Path,
+        help="Optional explicit Vakaros CSV telemetry file path for end_of_day briefings (otherwise auto-discovered in regattas/<slug>/telemetry/<boat_slug>/).",
     )
     parser.add_argument(
         "--shared-only",
@@ -468,6 +493,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.shared_only and args.boat_name:
         console.print("[red]--shared-only cannot be combined with --boat-name.[/red]")
         return 1
+    if args.telemetry_file and args.shared_only:
+        console.print("[red]--telemetry-file cannot be combined with --shared-only (telemetry is strictly per-boat).[/red]")
+        return 1
 
     regattas = load_regattas_from_csv(args.input)
     updated_regattas = select_regattas_for_run(
@@ -484,6 +512,15 @@ def main(argv: list[str] | None = None) -> int:
             + ".[/red]"
         )
         return 1
+
+    if args.telemetry_file:
+        distinct_boats = {normalize_alnum(r.boat_name or "") for r in updated_regattas}
+        if not args.boat_name or "" in distinct_boats or len(distinct_boats) != 1:
+            console.print(
+                "[red]--telemetry-file requires --boat-name targeting a single boat so one boat's "
+                "telemetry can never be attached to another boat or a shared briefing.[/red]"
+            )
+            return 1
 
     agent = MorningBriefingAgent(model=args.model, boats_dir=args.boats_dir)
     as_of_dt = _parse_reference_datetime(args.as_of) if args.as_of else None
@@ -508,6 +545,7 @@ def main(argv: list[str] | None = None) -> int:
             dry_run_schedule=args.dry_run_schedule,
             verbose=args.verbose,
             quiet=args.quiet,
+            telemetry_file=args.telemetry_file,
         )
         total_generated += len(paths_list)
 

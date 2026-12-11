@@ -84,7 +84,7 @@ def parse_yachtscoring_scratch_sheet_html(
                     col_map["yacht_club"] = idx
                 elif "home" in h or "port" in h or "hometown" in h:
                     col_map["home_port"] = idx
-                elif h in ("class", "division", "fleet") or "class" in h or "division" in h:
+                elif "class" in h or "division" in h or "fleet" in h:
                     col_map["division"] = idx
                 elif "type" in h or "make" in h:
                     col_map["boat_type"] = idx
@@ -92,6 +92,9 @@ def parse_yachtscoring_scratch_sheet_html(
                     col_map["length"] = idx
                 elif "rating" in h or "aph" in h or "phrf" in h:
                     col_map["rating"] = idx
+
+            if not any(k in col_map for k in ("boat_name", "sail_number", "owner_skipper")):
+                continue
 
             current_div: str | None = None
             div_entries: dict[str, list[BoatEntry]] = {}
@@ -128,7 +131,7 @@ def parse_yachtscoring_scratch_sheet_html(
 
                 boat_name = _get("boat_name")
                 raw_sail = _get("sail_number")
-                sail_no = re.sub(r"\s+", " ", raw_sail.strip(" -\u00a0")).strip()
+                sail_no = re.sub(r"\s+", " ", raw_sail.strip(" -\u00a0–—")).strip()
                 skipper = _get("owner_skipper")
                 if not (boat_name or sail_no or skipper):
                     continue

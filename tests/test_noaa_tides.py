@@ -858,6 +858,42 @@ def test_stage2_response_schema_excludes_raw_telemetry_submodels():
     assert len(json.dumps(schema)) < 20000
 
 
+def test_pre_regatta_omits_tidal_target_and_rendering():
+    from src.agent.briefing_agent import _resolve_tidal_target
+    from src.render.briefing_renderer import _has_tides_currents_tables, render_briefing_html, render_briefing_markdown
+
+    days = [RaceDaySchedule(day_number=1, date="2027-01-09", first_warning_time="12:00")]
+    req = BriefingRequest(phase="pre_regatta", target_date="2027-01-09")
+    assert _resolve_tidal_target(req, days) == (None, None)
+
+    brief = RegattaBriefing(
+        regatta_id="2027-viper-winter-series-1",
+        regatta_name="2027 Viper Winter Series 1",
+        provider="manual",
+        event_url="manual://2027-viper-winter-series-1",
+        phase="pre_regatta",
+        generated_at="2026-12-08T15:00:00-05:00",
+        headline="Pre-Regatta Overview",
+        executive_summary="Overview.",
+        regatta_summary=RegattaSummary(
+            regatta_name="2027 Viper Winter Series 1",
+            venue=VenueLocation(venue_name="SSS", latitude=27.33, longitude=-82.53),
+        ),
+        tidal_current_briefing=TidalCurrentBriefing(
+            query_lat=27.33,
+            query_lon=-82.53,
+            race_date="2027-01-09",
+            window_start="2027-01-09T10:00:00-05:00",
+            window_end="2027-01-09T17:00:00-05:00",
+            fetched_at="2026-12-08T15:00:00-05:00",
+        ),
+        next_day_logistics=LogisticsChecklist(),
+    )
+    assert _has_tides_currents_tables(brief) is False
+    assert "Tactical Tide" not in render_briefing_markdown(brief)
+    assert 'id="tidal-current-briefing"' not in render_briefing_html(brief, stem="pre_regatta")
+
+
 def test_live_noaa_smoke_annapolis_severn_river(tmp_path: Path):
     """Live smoke test against real NOAA CO-OPS APIs for Annapolis / Severn River (38.9784, -76.4922)."""
     result = get_tidal_current_brief(

@@ -254,7 +254,12 @@ def collect_shared_briefings(
                 continue
             if (briefing.boat_name_focus or "").strip():
                 continue
-            if briefing.competitor_feedback is not None or briefing.boat_setup_briefing is not None:
+            if (
+                briefing.competitor_feedback is not None
+                or briefing.boat_setup_briefing is not None
+                or briefing.plan_execution_review is not None
+                or briefing.race_telemetry is not None
+            ):
                 continue
             collected.append((regatta_dir, jf.stem, briefing))
 
@@ -286,6 +291,8 @@ def _copy_referenced_assets(
     briefing: RegattaBriefing,
     src_regatta_dir: Path,
     dst_regatta_dir: Path,
+    *,
+    boat_slug: str | None = None,
 ) -> list[str]:
     """Copy ONLY course diagram images and this boat's feedback files referenced by `briefing`."""
     missing: list[str] = []
@@ -320,6 +327,30 @@ def _copy_referenced_assets(
             ok, miss = _copy_if_within(src_regatta_dir, norm, dst_regatta_dir)
             if not ok and miss:
                 missing.append(f"{src_regatta_dir.name}/{norm}")
+
+    # 1c. Referenced Vakaros telemetry GPS track map PNGs (strictly owned by this boat only)
+    if briefing.race_telemetry and briefing.race_telemetry.races:
+        tel_owner_ok = True
+        if boat_slug:
+            rt_boat = (briefing.race_telemetry.boat_name or "").strip()
+            if rt_boat and boat_folder_slug(rt_boat) != boat_slug:
+                tel_owner_ok = False
+        if tel_owner_ok:
+            for race_rec in briefing.race_telemetry.races:
+                if race_rec.track_map and race_rec.track_map.image_path:
+                    raw = (race_rec.track_map.image_path or "").strip()
+                    if not raw or raw.startswith(("http://", "https://")):
+                        continue
+                    norm = raw
+                    while norm.startswith("../"):
+                        norm = norm[3:]
+                    # Enforce that per-boat track images under images/<slug>/ belong strictly to boat_slug
+                    parts = Path(norm).parts
+                    if boat_slug and len(parts) >= 3 and parts[0] == "images" and parts[1] != boat_slug:
+                        continue
+                    ok, miss = _copy_if_within(src_regatta_dir, norm, dst_regatta_dir)
+                    if not ok and miss:
+                        missing.append(f"{src_regatta_dir.name}/{norm}")
 
     # 2. Referenced feedback files belonging strictly to this boat's briefing
     if briefing.competitor_feedback:
@@ -376,7 +407,9 @@ def export_boat_bundle(
         dst_briefings_dir = dst_regatta_dir / "briefings"
         seen_regattas.add(src_regatta_dir.name)
 
-        missing_assets.extend(_copy_referenced_assets(briefing, src_regatta_dir, dst_regatta_dir))
+        missing_assets.extend(
+            _copy_referenced_assets(briefing, src_regatta_dir, dst_regatta_dir, boat_slug=boat_slug)
+        )
         # Render cleanly at root of each regatta's briefings/ inside this boat's isolated site
         write_briefing_outputs(briefing, dst_briefings_dir, stem=stem, boat_slug=None)
 
@@ -455,7 +488,9 @@ def export_shared_bundle(
         if briefing.regatta_name and briefing.regatta_name not in regatta_names:
             regatta_names.append(briefing.regatta_name)
 
-        missing_assets.extend(_copy_referenced_assets(briefing, src_regatta_dir, dst_regatta_dir))
+        missing_assets.extend(
+            _copy_referenced_assets(briefing, src_regatta_dir, dst_regatta_dir, boat_slug=None)
+        )
         write_briefing_outputs(briefing, dst_briefings_dir, stem=stem, boat_slug=None)
 
     display_title = (

@@ -538,3 +538,53 @@ def test_export_boat_site_race_plan_page_and_safe_eod_links(tmp_path: Path):
     assert "View Morning Written Race Plan" not in df_eod_html
     assert "day_03_2026-11-29_pre_day.json" in df_eod_html
     _assert_no_broken_local_links(df_res.bundle_dir)
+
+
+def test_briefing_hub_descending_order_eod_above_pre_and_preregatta_last(tmp_path: Path):
+    regattas_dir = tmp_path / "regattas"
+    reg_slug = "50577_20262027_AYC_Frostbite_Series_1"
+    briefings_dir = regattas_dir / reg_slug / "briefings"
+
+    specs = [
+        ("pre_regatta", "pre_regatta", None, "2026-11-15"),
+        ("day_01_2026-11-15_pre_day", "pre_day", 1, "2026-11-15"),
+        ("day_01_2026-11-15_end_of_day", "end_of_day", 1, "2026-11-15"),
+        ("day_02_2026-11-22_pre_day", "pre_day", 2, "2026-11-22"),
+        ("day_02_2026-11-22_end_of_day", "end_of_day", 2, "2026-11-22"),
+        ("day_03_2026-11-29_pre_day", "pre_day", 3, "2026-11-29"),
+    ]
+    for stem, phase, day_num, tdate in specs:
+        b = _make_boat_briefing(
+            boat_name="Velvet Hammer",
+            sailmaker="Doyle Sailmakers",
+            phase=phase,
+            day_number=day_num,
+            target_date=tdate,
+        )
+        write_briefing_outputs(b, briefings_dir, stem=stem, boat_slug="velvet_hammer")
+
+    expected_order = [
+        "day_03_2026-11-29_pre_day.html",
+        "day_02_2026-11-22_end_of_day.html",
+        "day_02_2026-11-22_pre_day.html",
+        "day_01_2026-11-15_end_of_day.html",
+        "day_01_2026-11-15_pre_day.html",
+        "pre_regatta.html",
+    ]
+
+    # 1. Per-boat hub
+    boat_hub_html = (briefings_dir / "velvet_hammer" / "index.html").read_text(encoding="utf-8")
+    boat_positions = [boat_hub_html.index(f'href="{name}"') for name in expected_order]
+    assert boat_positions == sorted(boat_positions), f"Boat hub out of order: {boat_positions}"
+
+    # 2. Regatta hub
+    reg_hub_html = (briefings_dir / "index.html").read_text(encoding="utf-8")
+    reg_positions = [reg_hub_html.index(f'href="velvet_hammer/{name}"') for name in expected_order]
+    assert reg_positions == sorted(reg_positions), f"Regatta hub out of order: {reg_positions}"
+
+    # 3. Exported isolated boat bundle hub
+    dist_dir = tmp_path / "dist"
+    vh_res = export_boat_bundle(regattas_dir, dist_dir, "velvet_hammer", boat_name_hint="Velvet Hammer")
+    exp_hub_html = (vh_res.bundle_dir / reg_slug / "briefings" / "index.html").read_text(encoding="utf-8")
+    exp_positions = [exp_hub_html.index(f'href="{name}"') for name in expected_order]
+    assert exp_positions == sorted(exp_positions), f"Exported hub out of order: {exp_positions}"
