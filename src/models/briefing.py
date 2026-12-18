@@ -1179,7 +1179,7 @@ class RegattaBriefing(BaseModel):
     )
     boat_setup_briefing: BoatSetupBriefing | None = Field(
         default=None,
-        description="Pre-race boat setup & tuning recommendations matched from the linked boat's tuning guide and wind forecast.",
+        description="Pre-race boat setup & tuning recommendations matched from the linked boat's tuning guide and wind forecast (populated for pre_day briefings only).",
     )
     strategic_considerations: StrategicConsiderations | None = Field(
         default=None,

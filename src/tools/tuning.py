@@ -88,21 +88,27 @@ def convert_tuning_guide_pdf_to_markdown(
         if len(body) >= MIN_EXTRACTED_PDF_CHARS:
             return md_path, body, pdf_sha, True, warnings
 
+    is_text_source = pdf_path.suffix.lower() in (".md", ".markdown", ".txt")
     page_count = 0
-    try:
-        pdf_doc = pymupdf.open(str(pdf_path))
+    if is_text_source:
+        raw_text = pdf_path.read_text(encoding="utf-8", errors="replace")
+        extracted_md = _strip_frontmatter(raw_text).strip()
+    else:
         try:
-            page_count = len(pdf_doc)
-        finally:
-            pdf_doc.close()
-    except Exception:
-        page_count = 0
+            pdf_doc = pymupdf.open(str(pdf_path))
+            try:
+                page_count = len(pdf_doc)
+            finally:
+                pdf_doc.close()
+        except Exception:
+            page_count = 0
 
-    extracted_md = pymupdf4llm.to_markdown(str(pdf_path)).strip()
+        extracted_md = pymupdf4llm.to_markdown(str(pdf_path)).strip()
     if len(extracted_md) < MIN_EXTRACTED_PDF_CHARS:
+        kind = "file" if is_text_source else "PDF"
         warn = (
-            f"Tuning guide PDF '{pdf_path.name}' yielded fewer than {MIN_EXTRACTED_PDF_CHARS} characters; "
-            "it may be a scanned image without embedded text."
+            f"Tuning guide {kind} '{pdf_path.name}' yielded fewer than {MIN_EXTRACTED_PDF_CHARS} characters; "
+            "it may be empty or a scanned image without embedded text."
         )
         warnings.append(warn)
 
@@ -134,7 +140,8 @@ def _build_extraction_prompt(
     return (
         "Extract a complete, faithful structured `TuningGuideProfile` JSON from the sailing tuning guide Markdown below.\n"
         "CRITICAL EXTRACTION RULES:\n"
-        "1. Preserve EVERY numeric rig tension, Loos gauge number, turn offset from base, headstay sag, mast butt, "
+        "1. Preserve EVERY numeric rig tension, Loos gauge number, caliper turnbuckle distance (port/stbd), "
+        "incremental and cumulative turn offset from base, headstay sag, mast butt, "
         "forestay length, and trim measurement exactly as stated in the guide. Never invent numbers.\n"
         "2. Distinguish STATIC HULL VARIANTS vs DYNAMIC SAIL SUITES:\n"
         "   - If the guide gives dual rig numbers for hull construction (e.g., Doyle 'New Scrim Boats' vs 'Old Pre-Scrim Boats' "

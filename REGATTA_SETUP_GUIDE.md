@@ -1,6 +1,6 @@
 # Regatta Setup Guide — Manual Provider, Folder Structure & Configuration Files
 
-This guide explains how to set up a regatta in **Agent Sailing Coach** using local files (zero web scraping), details every folder and configuration/state file created on disk, and explains what each file is used for.
+This guide explains how to set up a regatta in **Agent Sailing Coach** using local files (zero web scraping), details every folder and configuration/state file created on disk, and explains what each file is used for. For setting up and enrolling an individual boat for tracking (tuning guide, feedback, Vakaros telemetry, isolated briefings, and hosting), see [BOAT_SETUP_GUIDE.md](BOAT_SETUP_GUIDE.md).
 
 ---
 

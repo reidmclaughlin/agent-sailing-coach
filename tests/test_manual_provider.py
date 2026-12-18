@@ -428,6 +428,71 @@ def test_manual_fleet_entries_csv_and_empty_graceful(tmp_path: Path):
     assert len(rn_filtered["divisions"]) == 1
 
 
+def test_manual_fleet_csv_boat_class_header_mixed_spellings_and_boat_type_only(tmp_path: Path):
+    provider = ManualProvider()
+
+    # 1. CSV with "Boat Class" header and inconsistent J/105 spellings merges into one J/105 division
+    reg1 = RegattaInput(
+        regatta_id="csv-boat-class",
+        name="CSV Boat Class Regatta",
+        provider="manual",
+        boat_class="J/105",
+        boat_name="Velvet Hammer",
+    )
+    dir1 = tmp_path / reg1.slug
+    (dir1 / "input" / "fleet").mkdir(parents=True)
+    (dir1 / "input" / "fleet" / "entries.csv").write_text(
+        "Boat Class,Sail Number,Boat Name,Owner/Skipper,Yacht Club\n"
+        "J105,USA 67,MAYHEM,Doug Stryker,AYC\n"
+        "J 105,USA 629,Kestrel,Chuck McCarthy,HHC\n"
+        "J/105,USA 303,Velvet Hammer,Kristen & Brian Robinson,AYC\n"
+        "J/44,USA 44007,Beagle,Willets Meyer,NYYC\n",
+        encoding="utf-8",
+    )
+    fleet1 = provider.ensure_fleet_entries(reg1, dir1)
+    assert len(fleet1.divisions) == 2
+    j105_div = next(d for d in fleet1.divisions if d.division == "J/105")
+    assert j105_div.boats_count == 3
+    assert [e.boat_name for e in j105_div.entries] == ["MAYHEM", "Kestrel", "Velvet Hammer"]
+
+    f1 = filter_fleet_entries_for_briefing(fleet1, division_filter="J/105", boat_name="Velvet Hammer")
+    assert len(f1["divisions"]) == 1
+    assert f1["divisions"][0]["division"] == "J/105"
+    assert f1["divisions"][0]["boats_count"] == 3
+    assert len(f1["highlighted_boat_entries"]) == 1
+
+    # 2. Multi-class CSV with NO Class/Division column, only Boat Type: must not lump non-J/105s into J/105
+    reg2 = RegattaInput(
+        regatta_id="csv-boat-type-only",
+        name="CSV Boat Type Only Regatta",
+        provider="manual",
+        boat_class="J/105",
+        boat_name="Velvet Hammer",
+    )
+    dir2 = tmp_path / reg2.slug
+    (dir2 / "input" / "fleet").mkdir(parents=True)
+    (dir2 / "input" / "fleet" / "entries.csv").write_text(
+        "Sail Number,Boat Name,Owner/Skipper,Boat Type\n"
+        "USA 67,MAYHEM,Doug Stryker,J105\n"
+        "USA 303,Velvet Hammer,Kristen & Brian Robinson,J/105\n"
+        "USA 44007,Beagle,Willets Meyer,J/44\n"
+        "USA 266,Vento Solare,Bill Kneller,J/109\n",
+        encoding="utf-8",
+    )
+    fleet2 = provider.ensure_fleet_entries(reg2, dir2)
+    assert len(fleet2.divisions) == 1
+    assert fleet2.divisions[0].division == "All Entries"
+    assert fleet2.divisions[0].boats_count == 4
+
+    f2 = filter_fleet_entries_for_briefing(fleet2, division_filter="J/105", boat_name="Velvet Hammer")
+    assert f2["warnings"] == []
+    assert len(f2["divisions"]) == 1
+    assert f2["divisions"][0]["division"] == "All Entries — J/105"
+    assert f2["divisions"][0]["boats_count"] == 2
+    assert [e["boat_name"] for e in f2["divisions"][0]["entries"]] == ["MAYHEM", "Velvet Hammer"]
+    assert len(f2["highlighted_boat_entries"]) == 1
+
+
 def test_notice_board_url_never_renders_manual_pseudo_uri():
     from src.models.briefing import LogisticsChecklist, RegattaBriefing, RegattaSummary, VenueLocation
     from src.render.briefing_renderer import (

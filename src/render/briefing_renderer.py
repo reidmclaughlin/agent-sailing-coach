@@ -689,7 +689,7 @@ def _format_band_range(wind_min_kts: float, wind_max_kts: float | None) -> str:
 
 def _render_boat_setup_markdown(briefing: RegattaBriefing) -> list[str]:
     bs = briefing.boat_setup_briefing
-    if not bs:
+    if briefing.phase != "pre_day" or not bs:
         return []
 
     mode_tag = "Forecast-Matched" if bs.forecast_matched else "Base Rig & Quick-Tune Reference"
@@ -2630,14 +2630,14 @@ def render_briefing_html(
     eff_qt_href = quick_tune_page_href
     if (
         eff_qt_href is None
-        and briefing.phase in ("pre_day", "pre_regatta")
+        and briefing.phase == "pre_day"
         and _has_quick_tune_content(briefing)
     ):
         eff_qt_href = QUICK_TUNE_PAGE_FILENAME
     eff_tp_href = tuning_patterns_page_href
     if (
         eff_tp_href is None
-        and briefing.phase in ("pre_day", "pre_regatta")
+        and briefing.phase == "pre_day"
         and _has_tuning_patterns_content(briefing)
     ):
         eff_tp_href = tuning_patterns_filename(stem)
@@ -2724,10 +2724,10 @@ def write_briefing_outputs(
                 f"../{course_page_path.name}" if clean_slug else course_page_path.name
             )
 
-    # Quick-Tune Reference lives per-boat inside target_dir
+    # Quick-Tune Reference lives per-boat inside target_dir (pre_day briefings only)
     quick_tune_path: Path | None = None
     quick_tune_href: str | None = None
-    if briefing.phase in ("pre_day", "pre_regatta") and _has_quick_tune_content(briefing):
+    if briefing.phase == "pre_day" and _has_quick_tune_content(briefing):
         quick_tune_path, _ = write_quick_tune_reference_page(
             briefing,
             target_dir,
@@ -2743,7 +2743,7 @@ def write_briefing_outputs(
     # Pre-compute per-briefing detail page hrefs so detail pages can cross-link cleanly
     has_ft = _has_forecast_timeline_content(briefing)
     has_tc = _has_tides_currents_tables(briefing)
-    has_tp = briefing.phase in ("pre_day", "pre_regatta") and _has_tuning_patterns_content(briefing)
+    has_tp = briefing.phase == "pre_day" and _has_tuning_patterns_content(briefing)
     has_rp = _has_written_race_plan_content(briefing)
     has_tel = _has_race_telemetry_content(briefing)
 
@@ -2951,7 +2951,7 @@ def _build_hub_item(
                 f"{course_page_href_base}?from={boat_subpath_for_course_from}{stem}.html",
             ),
         )
-    if phase in ("pre_day", "pre_regatta") and (parent_dir / QUICK_TUNE_PAGE_FILENAME).exists():
+    if phase == "pre_day" and (parent_dir / QUICK_TUNE_PAGE_FILENAME).exists():
         extra_links.insert(
             2 if len(extra_links) >= 2 and "Courses" in extra_links[1][0] else 1,
             ("Quick-Tune Ref", f"{href_prefix}{QUICK_TUNE_PAGE_FILENAME}?from={stem}.html"),
@@ -2963,7 +2963,7 @@ def _build_hub_item(
     if phase != "pre_regatta" and (parent_dir / tc_file).exists():
         extra_links.append(("Tides & Currents", f"{href_prefix}{tc_file}?from={stem}.html"))
     tp_file = tuning_patterns_filename(stem)
-    if phase in ("pre_day", "pre_regatta") and (parent_dir / tp_file).exists():
+    if phase == "pre_day" and (parent_dir / tp_file).exists():
         extra_links.append(("Pattern Adjustments", f"{href_prefix}{tp_file}?from={stem}.html"))
     rp_file = race_plan_filename(stem)
     if phase == "pre_day" and (parent_dir / rp_file).exists():

@@ -2203,11 +2203,11 @@ class MorningBriefingAgent:
                 race_day_first_warning = rd.first_warning_time
                 break
 
-        # Link boat configuration ONLY when boat_name is defined in regattas.csv (or CLI) on pre-race phases
+        # Link boat configuration ONLY when boat_name is defined in regattas.csv (or CLI) on pre_day briefings
         boat_config: BoatConfig | None = None
         boat_config_path: Path | None = None
         boat_resolve_warnings: list[str] = []
-        if request.phase in ("pre_day", "pre_regatta") and regatta.boat_name:
+        if request.phase == "pre_day" and regatta.boat_name:
             boat_config, boat_config_path, boat_resolve_warnings = resolve_boat_config(
                 regatta.boat_name,
                 regatta.boat_class,
@@ -2559,7 +2559,7 @@ class MorningBriefingAgent:
                 {"tool": "get_race_telemetry", "args": {}, "output": ctx.dispatch("get_race_telemetry", {})}
             )
 
-        # Safety net: if a boat tuning guide is linked on pre_day/pre_regatta, ensure it ran (and re-run if weather arrived after initial call)
+        # Safety net: if a boat tuning guide is linked on pre_day, ensure it ran (and re-run if weather arrived after initial call)
         if has_boat_tuning and (
             not ctx._boat_setup_attempted
             or (
@@ -3234,8 +3234,8 @@ class MorningBriefingAgent:
         else:
             briefing.tidal_current_briefing = None
 
-        # Deterministically attach boat setup & tuning guide match (pre_day / pre_regatta only, preserving Gemini commentary)
-        if request.phase in ("pre_day", "pre_regatta") and ctx._boat_setup_briefing is not None:
+        # Deterministically attach boat setup & tuning guide match (pre_day only, preserving Gemini commentary)
+        if request.phase == "pre_day" and ctx._boat_setup_briefing is not None:
             merged_setup = ctx._boat_setup_briefing.model_copy(deep=True)
             if llm_boat_setup_commentary is not None:
                 if llm_boat_setup_commentary.setup_headline:

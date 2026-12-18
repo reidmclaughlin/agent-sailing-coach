@@ -96,7 +96,9 @@ Download or save your regatta's NOR/SI PDFs, browser-saved HTML/CSV results, and
 
 ## Adding & Managing Boat Profiles (`boats/`)
 
-Each boat can have a reusable configuration stored under `boats/<boat_slug>/config.json` (keyed by `boat_name` and `boat_class` as defined in `regattas.csv`). When `boat_name` is set for a regatta row, pre-race briefings (`pre_day` and `pre_regatta`) automatically link that boat's tuning guide PDF, match forecast sustained wind bands and wind patterns against the guide, and write that boat's briefings into its own subfolder (`regattas/<slug>/briefings/<boat_slug>/`).
+> For the complete step-by-step boat tracking guide (one-command setup, regatta enrollment, per-boat feedback & Vakaros telemetry folders, and Cloudflare Pages deploy scripts), see [BOAT_SETUP_GUIDE.md](BOAT_SETUP_GUIDE.md).
+
+Each boat can have a reusable configuration stored under `boats/<boat_slug>/config.json` (keyed by `boat_name` and `boat_class` as defined in `regattas.csv`). When `boat_name` is set for a regatta row, pre-race briefings (`pre_day`) automatically link that boat's tuning guide PDF, match forecast sustained wind bands and wind patterns against the guide, and write that boat's briefings into its own subfolder (`regattas/<slug>/briefings/<boat_slug>/`).
 
 ### 1. Create a boat profile with the CLI (recommended)
 

@@ -75,6 +75,8 @@ Before running the agent, confirm:
 
 ## 2. Adding & Managing Boat Profiles (`boats/`)
 
+> See [BOAT_SETUP_GUIDE.md](BOAT_SETUP_GUIDE.md) for the complete boat setup & regatta enrollment walkthrough (including one-command `manage_boats.py init --regatta-id ...`, `enroll`, per-boat feedback/telemetry folders, and deploy scripts).
+
 Each boat competing in a regatta gets its own reusable profile under `boats/<boat_slug>/config.json` (keyed by `boat_name` and `boat_class` from `regattas.csv`). Multiple boats in the same regatta share downloaded NOR/SI documents, race results, weather, tides, and `courses_marks_diagrams.html`, while each boat gets its own tuning guide match and isolated folder under `regattas/<slug>/briefings/<boat_slug>/`.
 
 ### Step 1 — Create the boat profile & ingest its tuning guide PDF

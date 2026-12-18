@@ -1,4 +1,9 @@
 import argparse
+import csv
+import os
+import re
+import shutil
+import stat
 import sys
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -13,9 +18,9 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from src.models.boat import BoatConfig, TuningGuideConfig
+from src.models.boat import BoatConfig, HostingConfig, TuningGuideConfig
 from src.models.briefing import WeatherBriefing, WeatherTimelineStep
-from src.models.regatta import sanitize_filename
+from src.models.regatta import RegattaInput, load_regattas_from_csv, sanitize_filename
 from src.tools.boats import (
     BOAT_CONFIG_FILENAME,
     DEFAULT_BOATS_DIR,
@@ -92,6 +97,146 @@ def cmd_list(args: argparse.Namespace) -> int:
     return 0
 
 
+def _default_cf_project_name(boat_slug: str) -> str:
+    safe = re.sub(r"[^a-z0-9-]+", "-", boat_slug.lower().replace("_", "-")).strip("-")
+    return f"{safe or 'boat'}-briefings"
+
+
+def _write_deploy_script(
+    scripts_dir: Path,
+    boat_slug: str,
+    boat_name: str,
+    production_url: str = "",
+    *,
+    force: bool = False,
+) -> tuple[Path, bool]:
+    """Create executable scripts/deploy_<boat_slug>.sh for one-command Cloudflare Pages deploy."""
+    scripts_dir.mkdir(parents=True, exist_ok=True)
+    script_path = scripts_dir / f"deploy_{boat_slug}.sh"
+    if script_path.exists() and not force:
+        return script_path, False
+
+    url_comment = f"# Stable production URL: {production_url}\n" if production_url else ""
+    safe_name = boat_name.replace('"', '\\"')
+    content = (
+        "#!/usr/bin/env bash\n"
+        "set -euo pipefail\n\n"
+        f"# Export and deploy {boat_name}'s isolated static briefings to Cloudflare Pages.\n"
+        f"{url_comment}"
+        'REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"\n'
+        'cd "$REPO_ROOT"\n\n'
+        "exec .venv/bin/python src/export_boat_site.py \\\n"
+        f'  --boat-name "{safe_name}" \\\n'
+        "  --deploy \\\n"
+        '  "$@"\n'
+    )
+    script_path.write_text(content, encoding="utf-8")
+    current_mode = script_path.stat().st_mode
+    script_path.chmod(current_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    return script_path, True
+
+
+def _append_boat_row_to_csv(csv_path: Path, regatta: RegattaInput) -> bool:
+    """Append a boat's regatta row to regattas.csv if an identical (regatta_id, boat_name) row isn't present."""
+    fieldnames = ["regatta_id", "name", "provider", "url", "boat_class", "boat_name"]
+    existing_rows: list[dict[str, str]] = []
+    if csv_path.exists():
+        with csv_path.open("r", encoding="utf-8-sig", newline="") as f:
+            reader = csv.DictReader(f)
+            for row in reader:
+                if row:
+                    existing_rows.append({k: (v or "").strip() for k, v in row.items() if k})
+
+    target_id = regatta.regatta_id.strip()
+    target_boat = (regatta.boat_name or "").strip().lower()
+    for row in existing_rows:
+        if row.get("regatta_id", "").strip() == target_id and row.get("boat_name", "").strip().lower() == target_boat:
+            return False
+
+    existing_rows.append(
+        {
+            "regatta_id": target_id,
+            "name": regatta.name,
+            "provider": regatta.provider or "manual",
+            "url": regatta.url or "",
+            "boat_class": regatta.boat_class or "",
+            "boat_name": regatta.boat_name or "",
+        }
+    )
+    csv_path.parent.mkdir(parents=True, exist_ok=True)
+    with csv_path.open("w", encoding="utf-8", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=fieldnames)
+        writer.writeheader()
+        for row in existing_rows:
+            writer.writerow({k: row.get(k, "") for k in fieldnames})
+    return True
+
+
+def _enroll_boat_in_regatta(
+    *,
+    cfg: BoatConfig,
+    boat_slug: str,
+    regatta_id: str,
+    csv_path: Path,
+    output_dir: Path,
+    regatta_name: str = "",
+    regatta_url: str = "",
+    provider: str = "manual",
+    templates_dir: Path | None = None,
+) -> dict[str, str]:
+    """Enroll a configured boat in a regatta: update regattas.csv and scaffold per-boat tracking folders."""
+    existing_regattas = load_regattas_from_csv(csv_path) if csv_path.exists() else []
+    base_match = next((r for r in existing_regattas if r.regatta_id == regatta_id.strip()), None)
+
+    eff_name = regatta_name.strip() or (base_match.name if base_match else "")
+    if not eff_name:
+        raise ValueError(
+            f"Regatta '{regatta_id}' was not found in {csv_path}. "
+            "Pass --regatta-name (or initialize the regatta first with src/manage_manual_regatta.py init --add-to-csv)."
+        )
+    eff_provider = (base_match.provider if base_match else provider) or "manual"
+    eff_url = regatta_url.strip() or (base_match.url if base_match and base_match.url else "")
+
+    regatta = RegattaInput(
+        regatta_id=regatta_id.strip(),
+        name=eff_name,
+        provider=eff_provider,
+        url=eff_url or None,
+        boat_class=cfg.boat_class,
+        boat_name=cfg.boat_name,
+    )
+
+    csv_added = _append_boat_row_to_csv(csv_path, regatta)
+    regatta_dir = output_dir / regatta.slug
+    feedback_dir = regatta_dir / "feedback" / boat_slug
+    telemetry_dir = regatta_dir / "telemetry" / boat_slug
+    briefings_dir = regatta_dir / "briefings" / boat_slug
+
+    feedback_dir.mkdir(parents=True, exist_ok=True)
+    telemetry_dir.mkdir(parents=True, exist_ok=True)
+    briefings_dir.mkdir(parents=True, exist_ok=True)
+
+    # Copy feedback template into the boat's feedback folder for quick race-day notes
+    src_template = (templates_dir or (PROJECT_ROOT / "templates")) / "feedback_template.md"
+    dst_template = feedback_dir / "_feedback_template.md"
+    template_copied = False
+    if src_template.exists() and not dst_template.exists():
+        shutil.copy2(src_template, dst_template)
+        template_copied = True
+
+    return {
+        "regatta_id": regatta.regatta_id,
+        "regatta_name": regatta.name,
+        "regatta_slug": regatta.slug,
+        "regatta_dir": str(regatta_dir),
+        "feedback_dir": str(feedback_dir),
+        "telemetry_dir": str(telemetry_dir),
+        "briefings_dir": str(briefings_dir),
+        "feedback_template": str(dst_template) if (template_copied or dst_template.exists()) else "",
+        "csv_status": f"Added row to {csv_path}" if csv_added else f"Row already exists in {csv_path}",
+    }
+
+
 def cmd_init(args: argparse.Namespace) -> int:
     boats_dir: Path = args.boats_dir
     slug = args.slug or boat_folder_slug(
@@ -119,12 +264,26 @@ def cmd_init(args: argparse.Namespace) -> int:
         if args.tuning_pdf
         else None
     )
+
+    hosting_cfg: HostingConfig | None = None
+    if args.cf_project or args.production_url or args.create_deploy_script:
+        project_name = (args.cf_project or "").strip() or _default_cf_project_name(slug)
+        branch = (args.cf_branch or "main").strip() or "main"
+        prod_url = (args.production_url or "").strip() or f"https://{project_name}.pages.dev"
+        hosting_cfg = HostingConfig(
+            provider="cloudflare_pages",
+            project_name=project_name,
+            branch=branch,
+            production_url=prod_url,
+        )
+
     cfg = BoatConfig(
         boat_name=args.boat_name,
         boat_class=args.boat_class,
         sail_number=args.sail_number or "",
         hull_construction=args.hull_construction or "",
         tuning_guide=tg_cfg,
+        hosting=hosting_cfg,
         sail_inventory=args.sail_inventory or [],
         notes=args.notes or "",
     )
@@ -132,6 +291,18 @@ def cmd_init(args: argparse.Namespace) -> int:
     target_dir.mkdir(parents=True, exist_ok=True)
     config_path.write_text(cfg.model_dump_json(indent=2) + "\n", encoding="utf-8")
     console.print(f"[green]Created boat configuration:[/green] {config_path}")
+
+    deploy_script_path: Path | None = None
+    if args.create_deploy_script and hosting_cfg is not None:
+        deploy_script_path, created = _write_deploy_script(
+            args.scripts_dir,
+            slug,
+            cfg.boat_name,
+            hosting_cfg.production_url,
+            force=args.force,
+        )
+        verb = "Created" if created else "Kept existing"
+        console.print(f"[green]{verb} deploy script:[/green] {deploy_script_path}")
 
     if args.ingest and tg_cfg is not None:
         pdf_path = resolve_tuning_guide_pdf_path(cfg, config_path, PROJECT_ROOT)
@@ -146,6 +317,107 @@ def cmd_init(args: argparse.Namespace) -> int:
             model=args.model,
             refresh=True,
         )
+
+    enroll_info: dict[str, str] | None = None
+    if args.regatta_id:
+        try:
+            enroll_info = _enroll_boat_in_regatta(
+                cfg=cfg,
+                boat_slug=slug,
+                regatta_id=args.regatta_id,
+                csv_path=args.input,
+                output_dir=args.output_dir,
+                regatta_name=args.regatta_name or "",
+                regatta_url=args.regatta_url or "",
+            )
+        except ValueError as exc:
+            console.print(f"[red]{exc}[/red]")
+            return 1
+
+    summary = Table(show_header=False, box=None, padding=(0, 1))
+    summary.add_column("Field", style="bold cyan", no_wrap=True)
+    summary.add_column("Value")
+    summary.add_row("Boat", f"{cfg.boat_name} ({cfg.boat_class})" + (f" · {cfg.sail_number}" if cfg.sail_number else ""))
+    summary.add_row("Config", str(config_path))
+    if hosting_cfg:
+        summary.add_row("Hosting", f"{hosting_cfg.project_name} ({hosting_cfg.branch}) → {hosting_cfg.production_url}")
+    if deploy_script_path:
+        summary.add_row("Deploy Script", str(deploy_script_path))
+    if enroll_info:
+        summary.add_row("Regatta", f"{enroll_info['regatta_name']} ({enroll_info['regatta_id']})")
+        summary.add_row("CSV", enroll_info["csv_status"])
+        summary.add_row("Feedback Folder", enroll_info["feedback_dir"])
+        summary.add_row("Telemetry Folder", enroll_info["telemetry_dir"])
+        summary.add_row("Briefings Folder", enroll_info["briefings_dir"])
+    console.print(Panel(summary, title="[bold green]Boat Setup Complete[/bold green]", border_style="green"))
+
+    if enroll_info:
+        console.print(
+            "\nNext steps:\n"
+            f"  1. Generate pre-regatta briefing:\n"
+            f"     [bold].venv/bin/python src/morning_briefing.py --input {args.input} "
+            f"--regatta-id {enroll_info['regatta_id']} --boat-name \"{cfg.boat_name}\" --phase pre_regatta[/bold]\n"
+            f"  2. Drop post-race debrief notes in: [cyan]{enroll_info['feedback_dir']}[/cyan]\n"
+            f"  3. Drop Vakaros Atlas CSV logs in:  [cyan]{enroll_info['telemetry_dir']}[/cyan]"
+        )
+    return 0
+
+
+def cmd_enroll(args: argparse.Namespace) -> int:
+    boats_dir: Path = args.boats_dir
+    cfg, cfg_path, warnings = resolve_boat_config(
+        args.boat_name,
+        args.boat_class,
+        boats_dir=boats_dir,
+    )
+    for w in warnings:
+        console.print(f"[yellow]Warning:[/yellow] {w}")
+    if cfg is None or cfg_path is None:
+        console.print(
+            f"[red]No configured boat found matching '{args.boat_name}'.[/red] "
+            "Create it first with `src/manage_boats.py init --boat-name ... --boat-class ...`."
+        )
+        return 1
+
+    slug = cfg_path.parent.name
+    try:
+        enroll_info = _enroll_boat_in_regatta(
+            cfg=cfg,
+            boat_slug=slug,
+            regatta_id=args.regatta_id,
+            csv_path=args.input,
+            output_dir=args.output_dir,
+            regatta_name=args.regatta_name or "",
+            regatta_url=args.regatta_url or "",
+        )
+    except ValueError as exc:
+        console.print(f"[red]{exc}[/red]")
+        return 1
+
+    deploy_script_path: Path | None = None
+    if args.create_deploy_script:
+        prod_url = cfg.hosting.production_url if cfg.hosting else ""
+        deploy_script_path, _ = _write_deploy_script(
+            args.scripts_dir,
+            slug,
+            cfg.boat_name,
+            prod_url,
+            force=args.force,
+        )
+
+    summary = Table(show_header=False, box=None, padding=(0, 1))
+    summary.add_column("Field", style="bold cyan", no_wrap=True)
+    summary.add_column("Value")
+    summary.add_row("Boat", f"{cfg.boat_name} ({cfg.boat_class})")
+    summary.add_row("Boat Config", str(cfg_path))
+    summary.add_row("Regatta", f"{enroll_info['regatta_name']} ({enroll_info['regatta_id']})")
+    summary.add_row("CSV", enroll_info["csv_status"])
+    summary.add_row("Feedback Folder", enroll_info["feedback_dir"])
+    summary.add_row("Telemetry Folder", enroll_info["telemetry_dir"])
+    summary.add_row("Briefings Folder", enroll_info["briefings_dir"])
+    if deploy_script_path:
+        summary.add_row("Deploy Script", str(deploy_script_path))
+    console.print(Panel(summary, title="[bold green]Boat Enrolled in Regatta[/bold green]", border_style="green"))
     return 0
 
 
@@ -430,10 +702,36 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p_init.add_argument("--notes", default="", help="General boat notes.")
     p_init.add_argument("--slug", default="", help="Optional custom folder name under boats/.")
     p_init.add_argument("--include-class-in-slug", action="store_true", help="Prefix folder slug with boat class.")
+    p_init.add_argument("--cf-project", default="", help="Cloudflare Pages project name (e.g., 'my-boat-briefings').")
+    p_init.add_argument("--cf-branch", default="main", help="Cloudflare Pages production branch (default: main).")
+    p_init.add_argument("--production-url", default="", help="Stable HTTPS production URL (defaults to https://<cf-project>.pages.dev).")
+    p_init.add_argument("--create-deploy-script", action="store_true", help="Create executable scripts/deploy_<boat_slug>.sh.")
+    p_init.add_argument("--scripts-dir", default=PROJECT_ROOT / "scripts", type=Path, help="Directory for deploy scripts (default: scripts).")
+    p_init.add_argument("--regatta-id", default="", help="Optional regatta_id to enroll this boat into immediately.")
+    p_init.add_argument("--regatta-name", default="", help="Regatta display name (only needed if regatta_id is not yet in regattas.csv).")
+    p_init.add_argument("--regatta-url", default="", help="Optional regatta notice-board display URL.")
+    p_init.add_argument("--input", default=PROJECT_ROOT / "regattas.csv", type=Path, help="Path to regattas.csv (default: regattas.csv).")
+    p_init.add_argument("--output-dir", default=PROJECT_ROOT / "regattas", type=Path, help="Root regattas directory (default: regattas).")
     p_init.add_argument("--ingest", action="store_true", help="Immediately convert & extract the tuning guide PDF.")
     p_init.add_argument("--model", default=None, help="Optional Gemini model override for ingestion.")
-    p_init.add_argument("--force", action="store_true", help="Overwrite existing config.json.")
+    p_init.add_argument("--force", action="store_true", help="Overwrite existing config.json or deploy script.")
     p_init.set_defaults(func=cmd_init)
+
+    p_enroll = sub.add_parser(
+        "enroll",
+        help="Enroll an existing configured boat in a regatta (updates regattas.csv and scaffolds feedback/telemetry/briefings folders).",
+    )
+    p_enroll.add_argument("--boat-name", required=True, help="Configured boat name.")
+    p_enroll.add_argument("--boat-class", default=None, help="Optional boat class disambiguator.")
+    p_enroll.add_argument("--regatta-id", required=True, help="Target regatta_id (from regattas.csv or new).")
+    p_enroll.add_argument("--regatta-name", default="", help="Regatta display name (only needed if regatta_id is not yet in regattas.csv).")
+    p_enroll.add_argument("--regatta-url", default="", help="Optional regatta notice-board display URL.")
+    p_enroll.add_argument("--input", default=PROJECT_ROOT / "regattas.csv", type=Path, help="Path to regattas.csv (default: regattas.csv).")
+    p_enroll.add_argument("--output-dir", default=PROJECT_ROOT / "regattas", type=Path, help="Root regattas directory (default: regattas).")
+    p_enroll.add_argument("--create-deploy-script", action="store_true", help="Create executable scripts/deploy_<boat_slug>.sh.")
+    p_enroll.add_argument("--scripts-dir", default=PROJECT_ROOT / "scripts", type=Path, help="Directory for deploy scripts (default: scripts).")
+    p_enroll.add_argument("--force", action="store_true", help="Overwrite existing deploy script if present.")
+    p_enroll.set_defaults(func=cmd_enroll)
 
     p_ingest = sub.add_parser("ingest", help="Convert tuning guide PDF(s) to cached Markdown + structured JSON.")
     p_ingest.add_argument("--boat-name", default=None, help="Ingest tuning guide for one configured boat.")

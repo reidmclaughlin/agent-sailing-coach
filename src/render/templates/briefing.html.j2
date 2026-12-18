@@ -716,7 +716,7 @@
       </div>
       {% endif %}
 
-      {% if briefing.boat_setup_briefing %}
+      {% if briefing.phase == "pre_day" and briefing.boat_setup_briefing %}
       {% set bs_stat = briefing.boat_setup_briefing %}
       <div class="stat-card">
         <div class="stat-label">Boat Setup ({{ bs_stat.boat_name }})</div>
@@ -2029,7 +2029,6 @@
       {{ render_post_race_deadlines(briefing) }}
       {{ render_amendment_alerts(briefing) }}
       {{ render_weather_and_tides(briefing) }}
-      {{ render_boat_setup(briefing) }}
       {{ render_action_checklist(briefing, stem) }}
 
     {% if briefing.fleet_summary and (briefing.fleet_summary.entered_boats or briefing.fleet_summary.fleet_overview or briefing.fleet_summary.total_boats_entered) %}
