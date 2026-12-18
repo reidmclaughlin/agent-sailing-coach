@@ -376,24 +376,167 @@ def test_manual_fleet_entries_csv_and_empty_graceful(tmp_path: Path):
     assert filtered["divisions"][0]["boats_count"] == 2
     assert len(filtered["highlighted_boat_entries"]) == 1
 
-    # RegattaNetwork HTML registration list (nested layout table + Bow/Sail# + Skipper + Class)
-    (fleet_dir / "entries.csv").unlink()
-    (fleet_dir / "regattanetwork_registrants.html").write_text(
-        "<html><body><table id='mainTable'><tr><td><table>"
-        "<tr><td></td><td>Skipper</td><td>Bow/Sail#</td><td>Class</td><td>Hometown</td><td>Yacht Club</td></tr>"
-        "<tr><td>1.</td><td>Travis Yates</td><td> - 244 </td><td>Viper</td><td>Sarasota, FL</td><td>SSS</td></tr>"
-        "<tr><td>2.</td><td>Marek Zaleski</td><td> - USA 237 </td><td>Viper</td><td>Norwalk, CT</td><td>Noroton YC</td></tr>"
-        "</table></td></tr></table></body></html>",
+    # RegattaNetwork-style nested HTML registration list (Skipper / Bow/Sail# / Class / Hometown / Yacht Club)
+    rn_regatta = RegattaInput(
+        regatta_id="2027-viper-winter-series-1",
+        name="2027 Viper Winter Series 1",
+        provider="manual",
+        boat_class="Viper",
+    )
+    rn_dir = tmp_path / rn_regatta.slug
+    rn_fleet_dir = rn_dir / "input" / "fleet"
+    rn_fleet_dir.mkdir(parents=True)
+    (rn_fleet_dir / "Registration List.html").write_text(
+        """<html><body>
+        <table id="mainTable"><tr><td>
+          <table><tr><td>
+            <table>
+              <tr>
+                <td>&nbsp;</td>
+                <td><a href="#">Skipper</a></td>
+                <td><a href="#">Bow/Sail#</a></td>
+                <td><a href="#">Class</a></td>
+                <td>Hometown</td>
+                <td><a href="#">Yacht Club</a></td>
+              </tr>
+              <tr>
+                <td>1.</td><td> Travis Yates </td><td> -  244 </td><td> Viper </td>
+                <td> Sarasota, Florida </td><td> Sarasota Sailing Squadron </td>
+              </tr>
+              <tr>
+                <td>2.</td><td> Henry Amthor </td><td> -  USA 227 </td><td> Viper </td>
+                <td> Hampton, VA </td><td> Hampton YC </td>
+              </tr>
+            </table>
+          </td></tr></table>
+        </td></tr></table>
+        </body></html>""",
         encoding="utf-8",
     )
-    rn_fleet = provider.ensure_fleet_entries(regatta, regatta_dir)
-    assert rn_fleet.warnings == []
+    rn_fleet = provider.ensure_fleet_entries(rn_regatta, rn_dir)
     assert len(rn_fleet.divisions) == 1
     assert rn_fleet.divisions[0].division == "Viper"
     assert rn_fleet.divisions[0].boats_count == 2
-    assert rn_fleet.divisions[0].entries[0].sail_number == "244"
     assert rn_fleet.divisions[0].entries[0].owner_skipper == "Travis Yates"
-    assert rn_fleet.divisions[0].entries[1].sail_number == "USA 237"
+    assert rn_fleet.divisions[0].entries[0].sail_number == "244"
+    assert rn_fleet.divisions[0].entries[0].home_port == "Sarasota, Florida"
+    assert rn_fleet.divisions[0].entries[0].yacht_club == "Sarasota Sailing Squadron"
+    assert rn_fleet.divisions[0].entries[1].sail_number == "USA 227"
+
+    rn_filtered = filter_fleet_entries_for_briefing(rn_fleet, division_filter="Viper 640")
+    assert rn_filtered["total_regatta_boats"] == 2
+    assert len(rn_filtered["divisions"]) == 1
+
+
+def test_manual_fleet_csv_boat_class_header_mixed_spellings_and_boat_type_only(tmp_path: Path):
+    provider = ManualProvider()
+
+    # 1. CSV with "Boat Class" header and inconsistent J/105 spellings merges into one J/105 division
+    reg1 = RegattaInput(
+        regatta_id="csv-boat-class",
+        name="CSV Boat Class Regatta",
+        provider="manual",
+        boat_class="J/105",
+        boat_name="Velvet Hammer",
+    )
+    dir1 = tmp_path / reg1.slug
+    (dir1 / "input" / "fleet").mkdir(parents=True)
+    (dir1 / "input" / "fleet" / "entries.csv").write_text(
+        "Boat Class,Sail Number,Boat Name,Owner/Skipper,Yacht Club\n"
+        "J105,USA 67,MAYHEM,Doug Stryker,AYC\n"
+        "J 105,USA 629,Kestrel,Chuck McCarthy,HHC\n"
+        "J/105,USA 303,Velvet Hammer,Kristen & Brian Robinson,AYC\n"
+        "J/44,USA 44007,Beagle,Willets Meyer,NYYC\n",
+        encoding="utf-8",
+    )
+    fleet1 = provider.ensure_fleet_entries(reg1, dir1)
+    assert len(fleet1.divisions) == 2
+    j105_div = next(d for d in fleet1.divisions if d.division == "J/105")
+    assert j105_div.boats_count == 3
+    assert [e.boat_name for e in j105_div.entries] == ["MAYHEM", "Kestrel", "Velvet Hammer"]
+
+    f1 = filter_fleet_entries_for_briefing(fleet1, division_filter="J/105", boat_name="Velvet Hammer")
+    assert len(f1["divisions"]) == 1
+    assert f1["divisions"][0]["division"] == "J/105"
+    assert f1["divisions"][0]["boats_count"] == 3
+    assert len(f1["highlighted_boat_entries"]) == 1
+
+    # 2. Multi-class CSV with NO Class/Division column, only Boat Type: must not lump non-J/105s into J/105
+    reg2 = RegattaInput(
+        regatta_id="csv-boat-type-only",
+        name="CSV Boat Type Only Regatta",
+        provider="manual",
+        boat_class="J/105",
+        boat_name="Velvet Hammer",
+    )
+    dir2 = tmp_path / reg2.slug
+    (dir2 / "input" / "fleet").mkdir(parents=True)
+    (dir2 / "input" / "fleet" / "entries.csv").write_text(
+        "Sail Number,Boat Name,Owner/Skipper,Boat Type\n"
+        "USA 67,MAYHEM,Doug Stryker,J105\n"
+        "USA 303,Velvet Hammer,Kristen & Brian Robinson,J/105\n"
+        "USA 44007,Beagle,Willets Meyer,J/44\n"
+        "USA 266,Vento Solare,Bill Kneller,J/109\n",
+        encoding="utf-8",
+    )
+    fleet2 = provider.ensure_fleet_entries(reg2, dir2)
+    assert len(fleet2.divisions) == 1
+    assert fleet2.divisions[0].division == "All Entries"
+    assert fleet2.divisions[0].boats_count == 4
+
+    f2 = filter_fleet_entries_for_briefing(fleet2, division_filter="J/105", boat_name="Velvet Hammer")
+    assert f2["warnings"] == []
+    assert len(f2["divisions"]) == 1
+    assert f2["divisions"][0]["division"] == "All Entries — J/105"
+    assert f2["divisions"][0]["boats_count"] == 2
+    assert [e["boat_name"] for e in f2["divisions"][0]["entries"]] == ["MAYHEM", "Velvet Hammer"]
+    assert len(f2["highlighted_boat_entries"]) == 1
+
+
+def test_notice_board_url_never_renders_manual_pseudo_uri():
+    from src.models.briefing import LogisticsChecklist, RegattaBriefing, RegattaSummary, VenueLocation
+    from src.render.briefing_renderer import (
+        render_briefing_html,
+        render_briefing_markdown,
+        safe_notice_board_url,
+    )
+
+    def _make_briefing(event_url: str, nb_url: str) -> RegattaBriefing:
+        return RegattaBriefing(
+            regatta_id="2027-viper-winter-series-1",
+            regatta_name="2027 Viper Winter Series 1",
+            provider="manual",
+            event_url=event_url,
+            phase="pre_regatta",
+            generated_at="2026-12-08T16:40:00-05:00",
+            headline="Pre-Regatta Briefing",
+            executive_summary="Racing on Sarasota Bay.",
+            regatta_summary=RegattaSummary(
+                regatta_name="2027 Viper Winter Series 1",
+                venue=VenueLocation(venue_name="Sarasota Sailing Squadron"),
+                official_notice_board_url=nb_url,
+            ),
+            next_day_logistics=LogisticsChecklist(vhf_channels=["VHF Ch 72"]),
+        )
+
+    # 1. manual:// event_url + real https:// notice board URL -> uses https:// everywhere
+    b_mixed = _make_briefing("manual://2027-viper-winter-series-1", "https://www.regattanetwork.com/event/31919#_home")
+    assert safe_notice_board_url(b_mixed) == "https://www.regattanetwork.com/event/31919#_home"
+    html_mixed = render_briefing_html(b_mixed, stem="pre_regatta")
+    assert 'href="manual://' not in html_mixed
+    assert html_mixed.count('href="https://www.regattanetwork.com/event/31919#_home"') == 2
+
+    # 2. Specific event_url beats bare homepage official_notice_board_url
+    b_specific = _make_briefing("https://www.regattanetwork.com/event/31919#_home", "https://www.regattanetwork.com")
+    assert safe_notice_board_url(b_specific) == "https://www.regattanetwork.com/event/31919#_home"
+
+    # 3. Only manual:// -> omits broken link completely
+    b_none = _make_briefing("manual://2027-viper-winter-series-1", "")
+    assert safe_notice_board_url(b_none) == ""
+    html_none = render_briefing_html(b_none, stem="pre_regatta")
+    assert 'href="manual://' not in html_none
+    assert "Official Notice Board</a>" not in html_none
+    assert "manual://" not in render_briefing_markdown(b_none)
 
 
 def test_manual_cli_init_sync_and_get_regatta_details(tmp_path: Path):

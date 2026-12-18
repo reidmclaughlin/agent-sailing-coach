@@ -564,6 +564,77 @@ def _fetch_live_ports_nowcast(
     )
 
 
+def _build_cosine_tide_series_from_hilo(
+    client: httpx.Client,
+    station: NOAAStationInfo,
+    begin_str: str,
+    end_str: str,
+    tz: ZoneInfo,
+    race_midnight: datetime,
+    warnings: list[str],
+) -> Any:
+    """Fallback for Subordinate ('S') tide stations: fetch 3-day High/Low extrema and cosine-interpolate at 6-min steps."""
+    import numpy as np
+    from src.tools.current_model import TideForcingSeries
+
+    payload, err = _query_datagetter(
+        client,
+        {
+            "station": station.station_id,
+            "product": "predictions",
+            "datum": "MLLW",
+            "interval": "hilo",
+            "units": "metric",
+            "begin_date": begin_str,
+            "end_date": end_str,
+        },
+    )
+    if err:
+        warnings.append(f"Subordinate hilo tide forcing unavailable for bathymetry model: {err}")
+        return None
+
+    preds = (payload or {}).get("predictions") or []
+    extrema: list[tuple[float, float]] = []
+    for row in preds:
+        if not isinstance(row, dict):
+            continue
+        dt = _parse_noaa_local_timestamp(str(row.get("t") or ""), tz)
+        v = _safe_float(row.get("v"))
+        if dt is None or v is None:
+            continue
+        extrema.append(((dt - race_midnight).total_seconds() / 60.0, float(v)))
+
+    if len(extrema) < 2:
+        return None
+    extrema.sort(key=lambda pair: pair[0])
+
+    # Cosine interpolation between each consecutive High/Low pair on a 6-minute grid
+    t_start = extrema[0][0]
+    t_end = extrema[-1][0]
+    mins = np.arange(math.ceil(t_start / 6.0) * 6.0, t_end + 1e-6, 6.0, dtype=np.float64)
+    if mins.size < 10:
+        return None
+
+    levs = np.empty_like(mins)
+    seg = 0
+    n_ext = len(extrema)
+    for idx, m_val in enumerate(mins):
+        while seg < n_ext - 2 and m_val > extrema[seg + 1][0]:
+            seg += 1
+        ta, ha = extrema[seg]
+        tb, hb = extrema[seg + 1]
+        span = max(1e-6, tb - ta)
+        f = max(0.0, min(1.0, (m_val - ta) / span))
+        levs[idx] = 0.5 * (ha + hb) + 0.5 * (ha - hb) * math.cos(math.pi * f)
+
+    series = TideForcingSeries(minutes=mins, levels_m=levs, max_rate_mps=0.0)
+    max_r = 0.0
+    for m in range(0, 1440, 6):
+        max_r = max(max_r, abs(series.rate_at(float(m))))
+    series.max_rate_mps = max_r
+    return series
+
+
 def _fetch_tide_6min_3day(
     client: httpx.Client,
     station: NOAAStationInfo,
@@ -572,12 +643,22 @@ def _fetch_tide_6min_3day(
     race_midnight: datetime,
     warnings: list[str],
 ) -> Any:
-    """Fetch 3-day (D-1..D+1) 6-minute metric NOAA tide predictions for centered rate forcing."""
+    """Fetch 3-day (D-1..D+1) 6-minute metric NOAA tide predictions for centered rate forcing.
+
+    For Subordinate ('S') tide stations (which do not support interval=6), automatically falls back
+    to cosine-interpolated 3-day High/Low (interval=hilo) predictions.
+    """
     import numpy as np
     from src.tools.current_model import TideForcingSeries
 
     begin_str = (target_d - timedelta(days=1)).strftime("%Y%m%d")
     end_str = (target_d + timedelta(days=1)).strftime("%Y%m%d")
+
+    if station.station_type.upper() != "R":
+        return _build_cosine_tide_series_from_hilo(
+            client, station, begin_str, end_str, tz, race_midnight, warnings
+        )
+
     payload, err = _query_datagetter(
         client,
         {
@@ -591,6 +672,12 @@ def _fetch_tide_6min_3day(
         },
     )
     if err:
+        # Fallback cleanly to cosine-interpolated hilo if interval=6 fails on this station
+        fallback = _build_cosine_tide_series_from_hilo(
+            client, station, begin_str, end_str, tz, race_midnight, warnings
+        )
+        if fallback is not None:
+            return fallback
         warnings.append(f"6-minute tide forcing unavailable for bathymetry model: {err}")
         return None
 
@@ -608,7 +695,9 @@ def _fetch_tide_6min_3day(
         levs.append(v)
 
     if len(mins) < 10:
-        return None
+        return _build_cosine_tide_series_from_hilo(
+            client, station, begin_str, end_str, tz, race_midnight, warnings
+        )
 
     order = np.argsort(mins)
     m_arr = np.asarray(mins, dtype=np.float64)[order]
@@ -892,7 +981,7 @@ def get_tidal_current_brief(
                             try:
                                 eval_res.summary.snapshot_images = render_race_window_current_snapshots(
                                     eval_res,
-                                    eff_area,
+                                    eval_res.course_area or eff_area,
                                     target_d.isoformat(),
                                     images_dir,
                                 )

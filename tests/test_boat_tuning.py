@@ -350,7 +350,41 @@ def test_workspace_velvet_hammer_config_and_regattas_csv():
     assert cfg.tuning_guide is not None
     assert cfg.tuning_guide.sail_selection_mode == "auto_by_wind"
     pdf_path = resolve_tuning_guide_pdf_path(cfg, cfg_path, PROJECT_ROOT)
-    assert pdf_path is not None and pdf_path.name == "DOYLEJ105TuningGuide.pdf"
+    assert pdf_path is not None and pdf_path.name == "VH_J105_Tuning_Guide.md"
+
+
+def test_markdown_tuning_guide_conversion_and_cache_invalidation(tmp_path: Path):
+    vh_guide = PROJECT_ROOT / "boats" / "velvet_hammer" / "VH_J105_Tuning_Guide.md"
+    assert vh_guide.exists()
+
+    cache_dir = tmp_path / "cache"
+    md_path, body, sha, cache_hit, warnings = convert_tuning_guide_pdf_to_markdown(vh_guide, cache_dir)
+    assert md_path.exists()
+    assert not cache_hit
+    assert warnings == []
+    assert len(sha) == 64
+    assert "Upper `87.5 / 87`" in body
+    assert "`+4` total from Base" in body
+
+    # Second call hits cache
+    md_path2, body2, sha2, cache_hit2, warnings2 = convert_tuning_guide_pdf_to_markdown(vh_guide, cache_dir)
+    assert md_path2 == md_path
+    assert sha2 == sha
+    assert cache_hit2 is True
+    assert warnings2 == []
+    assert body2 == body
+
+    # Editing a markdown tuning guide changes SHA-256 and creates a fresh cache entry
+    editable = tmp_path / "custom_guide.md"
+    editable.write_text("# Custom Guide\n\nBase: 34 / 9 / 6\" circles.\n", encoding="utf-8")
+    p1, _, sha_v1, hit1, _ = convert_tuning_guide_pdf_to_markdown(editable, cache_dir)
+    assert hit1 is False
+    editable.write_text("# Custom Guide\n\nBase: 35 / 10 / 6\" circles.\n", encoding="utf-8")
+    p2, body_v2, sha_v2, hit2, _ = convert_tuning_guide_pdf_to_markdown(editable, cache_dir)
+    assert hit2 is False
+    assert sha_v2 != sha_v1
+    assert p2 != p1
+    assert "Base: 35 / 10" in body_v2
 
 
 def test_boat_linking_rules_blank_disambiguation_and_missing(tmp_path: Path):
@@ -824,27 +858,47 @@ def test_agent_and_renderer_boat_tuning_lifecycle(tmp_path: Path):
     assert "get_boat_tuning_setup" not in cap_eod["tools"]
     assert br_eod.boat_setup_briefing is None
 
-    # 4. pre_regatta > 48h out -> Base Reference Mode fallback & shared Quick-Tune page reused untouched
+    # 4. pre_regatta WITH boat_name -> tool NOT declared and boat_setup_briefing omitted
     far_as_of = datetime(2026, 11, 20, 8, 0, tzinfo=ZoneInfo("America/New_York"))
     br_prereg, cap_prereg = _run(
         reg_with_boat, BriefingRequest(phase="pre_regatta", target_date="2026-11-29"), run_as_of=far_as_of
     )
-    assert "get_boat_tuning_setup" in cap_prereg["tools"]
-    assert br_prereg.boat_setup_briefing is not None
-    assert br_prereg.boat_setup_briefing.forecast_matched is False
-    assert len(br_prereg.boat_setup_briefing.reference_bands) == 3
-    qt_mtime_before = out_paths["quick_tune_html"].stat().st_mtime_ns
+    assert "get_boat_tuning_setup" not in cap_prereg["tools"]
+    assert br_prereg.boat_setup_briefing is None
     prereg_paths = write_briefing_outputs(br_prereg, regatta_dir / "briefings", stem="pre_regatta")
-    assert "Base Rig & Quick-Tune Reference" in prereg_paths["md"].read_text(encoding="utf-8")
+    prereg_md = prereg_paths["md"].read_text(encoding="utf-8")
+    assert "## Boat Setup & Tuning" not in prereg_md
+    assert "Base Rig & Quick-Tune Reference" not in prereg_md
     prereg_html = prereg_paths["html"].read_text(encoding="utf-8")
-    assert "Base Reference Mode" in prereg_html
-    assert "quick_tune_reference.html?from=pre_regatta.html" in prereg_html
-    assert 'id="quick-tune-table"' not in prereg_html
-    # Static fingerprint matches -> quick_tune_reference.html was reused untouched (same mtime)
-    assert prereg_paths["quick_tune_html"].stat().st_mtime_ns == qt_mtime_before
-    # Hub links to Quick-Tune Ref
+    assert 'id="boat-setup-briefing"' not in prereg_html
+    assert "quick_tune_reference.html?from=pre_regatta.html" not in prereg_html
+    assert "quick_tune_html" not in prereg_paths
     hub_html = prereg_paths["hub"].read_text(encoding="utf-8")
-    assert "quick_tune_reference.html?from=pre_regatta.html" in hub_html
+    assert "quick_tune_reference.html?from=pre_regatta.html" not in hub_html
+    assert "quick_tune_reference.html?from=day_01_2026-11-29_pre_day.html" in hub_html
+
+    # 5. pre_day > 48h out -> Base Reference Mode fallback & shared Quick-Tune page reused untouched
+    br_pre_far, cap_pre_far = _run(
+        reg_with_boat,
+        BriefingRequest(phase="pre_day", day_number=1, target_date="2026-11-29"),
+        run_as_of=far_as_of,
+    )
+    assert "get_boat_tuning_setup" in cap_pre_far["tools"]
+    assert br_pre_far.boat_setup_briefing is not None
+    assert br_pre_far.boat_setup_briefing.forecast_matched is False
+    assert len(br_pre_far.boat_setup_briefing.reference_bands) == 3
+    qt_mtime_before = out_paths["quick_tune_html"].stat().st_mtime_ns
+    pre_far_paths = write_briefing_outputs(br_pre_far, regatta_dir / "briefings", stem="day_01_2026-11-29_pre_day_far")
+    assert "Base Rig & Quick-Tune Reference" in pre_far_paths["md"].read_text(encoding="utf-8")
+    pre_far_html = pre_far_paths["html"].read_text(encoding="utf-8")
+    assert "Base Reference Mode" in pre_far_html
+    assert "quick_tune_reference.html?from=day_01_2026-11-29_pre_day_far.html" in pre_far_html
+    assert 'id="quick-tune-table"' not in pre_far_html
+    # Static fingerprint matches -> quick_tune_reference.html was reused untouched (same mtime)
+    assert pre_far_paths["quick_tune_html"].stat().st_mtime_ns == qt_mtime_before
+    # Hub links to Quick-Tune Ref for pre_day
+    hub_html_after = pre_far_paths["hub"].read_text(encoding="utf-8")
+    assert "quick_tune_reference.html?from=day_01_2026-11-29_pre_day_far.html" in hub_html_after
 
 
 def test_manage_boats_cli_init_and_list(tmp_path: Path):
@@ -1018,5 +1072,108 @@ def test_multi_boat_per_regatta_folder_strategy_and_selection(tmp_path: Path):
     # Master hub counts briefings inside boat subfolders
     master_hub = write_master_hub(output_root)
     assert "2 briefing(s)" in master_hub.read_text(encoding="utf-8")
+
+
+def test_manage_boats_init_enroll_and_deploy_script(tmp_path: Path):
+    import os
+    from src.manage_boats import main as manage_boats_main
+    from src.models.regatta import load_regattas_from_csv
+
+    boats_dir = tmp_path / "boats"
+    scripts_dir = tmp_path / "scripts"
+    regattas_dir = tmp_path / "regattas"
+    csv_path = tmp_path / "regattas.csv"
+    csv_path.write_text(
+        "regatta_id,name,provider,url,boat_class,boat_name\n"
+        "2027-viper-winter-series-1,2027 Viper Winter Series 1,manual,https://www.regattanetwork.com/event/31919#_home,Viper 640,\n"
+        "50577,2026/2027 AYC Frostbite Series 1,manual,https://www.yachtscoring.com/emenu/50577,,\n",
+        encoding="utf-8",
+    )
+
+    # 1. One-command init + hosting + deploy script + regatta enrollment
+    rc = manage_boats_main(
+        [
+            "--boats-dir",
+            str(boats_dir),
+            "init",
+            "--boat-name",
+            "Venom",
+            "--boat-class",
+            "Viper 640",
+            "--sail-number",
+            "USA 244",
+            "--cf-project",
+            "venom-briefings",
+            "--cf-branch",
+            "dev",
+            "--create-deploy-script",
+            "--scripts-dir",
+            str(scripts_dir),
+            "--regatta-id",
+            "2027-viper-winter-series-1",
+            "--input",
+            str(csv_path),
+            "--output-dir",
+            str(regattas_dir),
+        ]
+    )
+    assert rc == 0
+
+    cfg_path = boats_dir / "venom" / "config.json"
+    assert cfg_path.exists()
+    cfg = BoatConfig.model_validate_json(cfg_path.read_text(encoding="utf-8"))
+    assert cfg.boat_name == "Venom"
+    assert cfg.boat_class == "Viper 640"
+    assert cfg.sail_number == "USA 244"
+    assert cfg.hosting is not None
+    assert cfg.hosting.project_name == "venom-briefings"
+    assert cfg.hosting.branch == "dev"
+    assert cfg.hosting.production_url == "https://venom-briefings.pages.dev"
+
+    deploy_sh = scripts_dir / "deploy_venom.sh"
+    assert deploy_sh.exists()
+    assert os.access(deploy_sh, os.X_OK)
+    assert '--boat-name "Venom"' in deploy_sh.read_text(encoding="utf-8")
+
+    # Per-boat tracking folders created inside regattas/<slug>/
+    viper_dir = regattas_dir / "2027-viper-winter-series-1_2027_Viper_Winter_Series_1"
+    assert (viper_dir / "feedback" / "venom").is_dir()
+    assert (viper_dir / "feedback" / "venom" / "_feedback_template.md").exists()
+    assert (viper_dir / "telemetry" / "venom").is_dir()
+    assert (viper_dir / "briefings" / "venom").is_dir()
+
+    rows = load_regattas_from_csv(csv_path)
+    venom_rows = [r for r in rows if r.boat_name == "Venom"]
+    assert len(venom_rows) == 1
+    assert venom_rows[0].regatta_id == "2027-viper-winter-series-1"
+    assert venom_rows[0].url == "https://www.regattanetwork.com/event/31919#_home"
+
+    # 2. Enroll the existing boat in a second regatta (and verify idempotency on repeat run)
+    for _ in range(2):
+        rc2 = manage_boats_main(
+            [
+                "--boats-dir",
+                str(boats_dir),
+                "enroll",
+                "--boat-name",
+                "Venom",
+                "--regatta-id",
+                "50577",
+                "--input",
+                str(csv_path),
+                "--output-dir",
+                str(regattas_dir),
+            ]
+        )
+        assert rc2 == 0
+
+    rows_after = load_regattas_from_csv(csv_path)
+    venom_50577 = [r for r in rows_after if r.boat_name == "Venom" and r.regatta_id == "50577"]
+    assert len(venom_50577) == 1
+    assert venom_50577[0].url == "https://www.yachtscoring.com/emenu/50577"
+    ayc_dir = regattas_dir / "50577_20262027_AYC_Frostbite_Series_1"
+    assert (ayc_dir / "feedback" / "venom").is_dir()
+    assert (ayc_dir / "telemetry" / "venom").is_dir()
+    assert (ayc_dir / "briefings" / "venom").is_dir()
 
 

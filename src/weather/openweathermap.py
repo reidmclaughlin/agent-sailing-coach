@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 import json
 from pathlib import Path
 import re
@@ -8,26 +8,41 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 import httpx
 
 from src.agent.env import get_openweathermap_api_key, get_openweathermap_daily_limit
-from src.models.briefing import WeatherAlert, WeatherBriefing, WeatherTimelineStep
+from src.models.briefing import (
+    DailyAggregationDay,
+    DailyWeatherBriefing,
+    RaceDaySchedule,
+    WeatherAlert,
+    WeatherBriefing,
+    WeatherTimelineStep,
+)
 from src.weather.base import (
+    DAILY_WEATHER_HORIZON_DAYS,
     FORECAST_HORIZON_HOURS,
+    DailyWeatherFetchResult,
     WeatherFetchResult,
     WeatherProvider,
     WeatherTimelineResolution,
     c_to_f,
     degrees_to_cardinal,
     meters_to_nm,
+    mm_to_inches,
     ms_to_knots,
     parse_race_window,
     safe_zoneinfo,
+    summarize_daily_weather,
     summarize_timeline_metrics,
 )
 
 OWM_TIMELINE_15MIN_URL = "https://api.openweathermap.org/data/4.0/onecall/timeline/15min"
 OWM_TIMELINE_1H_URL = "https://api.openweathermap.org/data/4.0/onecall/timeline/1h"
+OWM_TIMELINE_1DAY_URL = "https://api.openweathermap.org/data/4.0/onecall/timeline/1day"
 OWM_ALERT_DETAIL_URL = "https://api.openweathermap.org/data/4.0/onecall/alert/{alert_id}"
 HTTP_TIMEOUT_SECONDS = 10.0
 CACHE_TTL_SECONDS = 3600  # 1 hour
+DAILY_AGG_CACHE_TTL_SECONDS = 24 * 3600  # 24 hours for One Call 4.0 daily outlook
+MAX_DAILY_AGG_DAYS = 14
+OWM_1DAY_MAX_CNT = 10
 MAX_EXTRA_PAGES = 1  # Single 50-step call covers 12.5 hours; cap pagination strictly
 USER_AGENT = "agent-sailing-coach/1.0 (weather-briefing)"
 
@@ -114,6 +129,8 @@ class DailyQuotaLedger:
             entry["timeline_calls"] = int(entry.get("timeline_calls", 0)) + 1
         elif endpoint == "alert":
             entry["alert_calls"] = int(entry.get("alert_calls", 0)) + 1
+        elif endpoint == "daily":
+            entry["daily_calls"] = int(entry.get("daily_calls", 0)) + 1
         entry["updated_at"] = now_utc.astimezone(timezone.utc).isoformat()
         data[day_key] = entry
         self._save(data)
@@ -237,6 +254,125 @@ def parse_owm_timeline_step(raw_node: dict[str, Any], tz_name: str) -> WeatherTi
     )
 
 
+def _extract_precip_mm(val: Any) -> float | None:
+    if val is None:
+        return None
+    if isinstance(val, (int, float)):
+        return round(float(val), 2)
+    if isinstance(val, dict):
+        for k in ("1d", "24h", "total", "1h"):
+            if val.get(k) is not None:
+                try:
+                    return round(float(val[k]), 2)
+                except (TypeError, ValueError):
+                    continue
+    return None
+
+
+def _cluster_dates_into_1day_windows(
+    target_dates: list[date],
+    max_span: int = OWM_1DAY_MAX_CNT,
+) -> list[list[date]]:
+    """Group sorted unique dates into minimal windows of <= max_span calendar days."""
+    if not target_dates:
+        return []
+    ordered = sorted(set(target_dates))
+    clusters: list[list[date]] = [[ordered[0]]]
+    for d in ordered[1:]:
+        if (d - clusters[-1][0]).days < max_span:
+            clusters[-1].append(d)
+        else:
+            clusters.append([d])
+    return clusters
+
+
+def parse_owm_daily_node(
+    raw_node: dict[str, Any],
+    *,
+    date_str: str,
+    day_number: int | None = None,
+    day_of_week: str = "",
+) -> DailyAggregationDay:
+    """Normalize a single One Call API 4.0 `/timeline/1day` record (queried with `units=metric`)."""
+    parsed_date = date.fromisoformat(date_str.strip()[:10])
+    eff_dow = day_of_week.strip() or parsed_date.strftime("%A")
+
+    temp_obj = raw_node.get("temp") if isinstance(raw_node.get("temp"), dict) else {}
+    feels_obj = raw_node.get("feels_like") if isinstance(raw_node.get("feels_like"), dict) else {}
+
+    def _opt_c(d: dict[str, Any], key: str) -> float | None:
+        v = d.get(key)
+        if v is None:
+            return None
+        try:
+            return round(float(v), 1)
+        except (TypeError, ValueError):
+            return None
+
+    t_min_c = _opt_c(temp_obj, "min")
+    t_max_c = _opt_c(temp_obj, "max")
+    t_day_c = _opt_c(temp_obj, "day")
+    t_morn_c = _opt_c(temp_obj, "morn")
+    t_eve_c = _opt_c(temp_obj, "eve")
+    t_night_c = _opt_c(temp_obj, "night")
+    fl_day_c = _opt_c(feels_obj, "day")
+
+    ws_raw = raw_node.get("wind_speed")
+    wg_raw = raw_node.get("wind_gust")
+    wd_raw = raw_node.get("wind_deg")
+    wind_speed_kts = ms_to_knots(float(ws_raw)) if ws_raw is not None else None
+    wind_gust_kts = ms_to_knots(float(wg_raw)) if wg_raw is not None else None
+    wind_deg = int(round(float(wd_raw))) % 360 if wd_raw is not None else None
+    wind_cardinal = degrees_to_cardinal(wind_deg) if wind_deg is not None else ""
+
+    rain_mm = _extract_precip_mm(raw_node.get("rain"))
+    snow_mm = _extract_precip_mm(raw_node.get("snow"))
+    precip_mm = round((rain_mm or 0.0) + (snow_mm or 0.0), 2)
+    precip_in = mm_to_inches(precip_mm)
+
+    pop_raw = raw_node.get("pop")
+    precip_prob_pct = int(round(float(pop_raw) * 100.0)) if pop_raw is not None else None
+
+    weather_list = raw_node.get("weather") or []
+    first_w = weather_list[0] if weather_list and isinstance(weather_list[0], dict) else {}
+    weather_main = str(first_w.get("main") or "")
+    weather_description = str(first_w.get("description") or "")
+
+    clouds_raw = raw_node.get("clouds")
+    humidity_raw = raw_node.get("humidity")
+    pressure_raw = raw_node.get("pressure")
+
+    return DailyAggregationDay(
+        day_number=day_number,
+        date=parsed_date.isoformat(),
+        day_of_week=eff_dow,
+        temp_min_f=c_to_f(t_min_c) if t_min_c is not None else None,
+        temp_max_f=c_to_f(t_max_c) if t_max_c is not None else None,
+        temp_day_f=c_to_f(t_day_c) if t_day_c is not None else None,
+        temp_morn_f=c_to_f(t_morn_c) if t_morn_c is not None else None,
+        temp_eve_f=c_to_f(t_eve_c) if t_eve_c is not None else None,
+        temp_night_f=c_to_f(t_night_c) if t_night_c is not None else None,
+        temp_min_c=t_min_c,
+        temp_max_c=t_max_c,
+        temp_day_c=t_day_c,
+        feels_like_day_f=c_to_f(fl_day_c) if fl_day_c is not None else None,
+        wind_speed_kts=wind_speed_kts,
+        wind_gust_kts=wind_gust_kts,
+        wind_deg=wind_deg,
+        wind_cardinal=wind_cardinal,
+        precip_mm=precip_mm,
+        precip_in=precip_in,
+        rain_mm=rain_mm,
+        snow_mm=snow_mm,
+        precip_prob_pct=precip_prob_pct,
+        weather_main=weather_main,
+        weather_description=weather_description,
+        clouds_pct=int(round(float(clouds_raw))) if clouds_raw is not None else None,
+        humidity_pct=int(round(float(humidity_raw))) if humidity_raw is not None else None,
+        pressure_hpa=int(round(float(pressure_raw))) if pressure_raw is not None else None,
+    )
+
+
 class OpenWeatherMapOneCall4Provider(WeatherProvider):
     """OpenWeatherMap One Call API 4.0 provider (15-minute timeline + modular alerts)."""
 
@@ -339,6 +475,8 @@ class OpenWeatherMapOneCall4Provider(WeatherProvider):
         url: str,
         params: dict[str, Any] | None,
         api_key: str,
+        *,
+        api_label: str = "One Call API 4.0",
     ) -> dict[str, Any]:
         headers = {"User-Agent": USER_AGENT}
         if self.http_client is not None:
@@ -360,7 +498,7 @@ class OpenWeatherMapOneCall4Provider(WeatherProvider):
             if status in (401, 403):
                 raise RuntimeError(
                     f"OpenWeatherMap HTTP {status}{hint}. Confirm OPENWEATHERMAP_API_KEY is valid "
-                    "and subscribed to One Call API 4.0."
+                    f"and subscribed to {api_label}."
                 ) from exc
             raise RuntimeError(f"OpenWeatherMap HTTP {status}{hint}.") from exc
         payload = resp.json()
@@ -704,4 +842,316 @@ class OpenWeatherMapOneCall4Provider(WeatherProvider):
             daily_calls_used=ledger.used_today(now_utc) if ledger else None,
             daily_calls_limit=daily_limit,
             cache_path=str(cache_path) if cache_path else "",
+        )
+
+    @staticmethod
+    def _daily_agg_cache_path(
+        regatta_dir: Path | None,
+        date_str: str,
+    ) -> Path | None:
+        if regatta_dir is None:
+            return None
+        safe_date = re.sub(r"[^0-9\-]", "", date_str.strip()[:10]) or "unknown"
+        return regatta_dir / "weather" / f"owm_1day_{safe_date}.json"
+
+    def _try_load_cached_daily_node(
+        self,
+        cache_path: Path | None,
+        *,
+        latitude: float,
+        longitude: float,
+        now_utc: datetime,
+        allow_stale: bool = False,
+    ) -> tuple[dict[str, Any] | None, str, float | None]:
+        """Load cached raw One Call 4.0 daily node for a specific date if valid."""
+        data = self._load_json_dict(cache_path)
+        if not data or "raw_node" not in data:
+            return None, "", None
+        try:
+            fetched_at = datetime.fromisoformat(str(data["fetched_at"]))
+            age_s = (now_utc - fetched_at.astimezone(timezone.utc)).total_seconds()
+            if (not allow_stale) and age_s > DAILY_AGG_CACHE_TTL_SECONDS:
+                return None, "", age_s
+            req_meta = data.get("request") or {}
+            cached_lat = req_meta.get("latitude")
+            cached_lon = req_meta.get("longitude")
+            if cached_lat is not None and cached_lon is not None:
+                if abs(float(cached_lat) - latitude) > 0.005 or abs(float(cached_lon) - longitude) > 0.005:
+                    return None, "", age_s
+            raw_node = data.get("raw_node")
+            tz_name = str(req_meta.get("timezone") or "")
+            if isinstance(raw_node, dict):
+                return raw_node, tz_name, age_s
+            return None, "", age_s
+        except Exception:
+            return None, "", None
+
+    def fetch_daily_regatta_weather(
+        self,
+        *,
+        latitude: float,
+        longitude: float,
+        race_days: list[RaceDaySchedule],
+        timezone_name: str = "America/New_York",
+        regatta_dir: Path | None = None,
+        refresh: bool = False,
+        as_of: datetime | None = None,
+    ) -> DailyWeatherFetchResult:
+        """Fetch daily aggregated weather (temp, precipitation, wind) for scheduled regatta days.
+
+        Uses OpenWeatherMap One Call API 4.0 Daily Timeline:
+            GET https://api.openweathermap.org/data/4.0/onecall/timeline/1day?lat=&lon=&start=&cnt=&units=metric&appid=
+        Batches consecutive/nearby dates into <=10-day windows to minimize API calls.
+        """
+        tz = safe_zoneinfo(timezone_name)
+        now_local = (as_of or datetime.now(tz)).astimezone(tz)
+        now_utc = now_local.astimezone(timezone.utc)
+
+        shared_root = self._shared_root(regatta_dir)
+        daily_limit = self._resolve_daily_limit()
+        ledger = (
+            DailyQuotaLedger(shared_root / ".owm_usage.json", daily_limit=daily_limit)
+            if shared_root is not None
+            else None
+        )
+        used_before = ledger.used_today(now_utc) if ledger else None
+
+        ordered_days: list[tuple[RaceDaySchedule, date]] = []
+        for rd in sorted([r for r in race_days if r.date], key=lambda r: (r.date, r.day_number)):
+            try:
+                parsed = date.fromisoformat(rd.date.strip()[:10])
+                ordered_days.append((rd, parsed))
+            except Exception:
+                continue
+
+        if not ordered_days:
+            return DailyWeatherFetchResult(
+                briefing=None,
+                warnings=["No valid scheduled regatta race dates available for daily weather aggregation."],
+                daily_calls_used=used_before,
+                daily_calls_limit=daily_limit,
+            )
+
+        if len(ordered_days) > MAX_DAILY_AGG_DAYS:
+            ordered_days = ordered_days[:MAX_DAILY_AGG_DAYS]
+
+        warnings: list[str] = []
+        node_by_date: dict[str, dict[str, Any]] = {}
+        cache_paths: list[str] = []
+        cache_hits = 0
+        calls_made = 0
+        effective_tz_name = timezone_name
+
+        # 1. Check per-date local cache (24h TTL) first
+        missing_dates: list[date] = []
+        seen_dates: set[str] = set()
+        for _, d_obj in ordered_days:
+            d_iso = d_obj.isoformat()
+            if d_iso in seen_dates:
+                continue
+            seen_dates.add(d_iso)
+            cpath = self._daily_agg_cache_path(regatta_dir, d_iso)
+            if not refresh:
+                cached_node, cached_tz, _ = self._try_load_cached_daily_node(
+                    cpath,
+                    latitude=latitude,
+                    longitude=longitude,
+                    now_utc=now_utc,
+                    allow_stale=False,
+                )
+                if cached_node is not None:
+                    node_by_date[d_iso] = cached_node
+                    if cached_tz:
+                        effective_tz_name = cached_tz
+                    cache_hits += 1
+                    if cpath is not None:
+                        cache_paths.append(str(cpath))
+                    continue
+            missing_dates.append(d_obj)
+
+        # 2. Fetch uncached dates in minimal <=10-day One Call 4.0 timeline/1day clusters
+        if missing_dates:
+            api_key = self._resolve_api_key()
+            if not api_key:
+                warnings.append(
+                    "Daily regatta weather aggregation skipped: OPENWEATHERMAP_API_KEY is not configured. "
+                    "Add `export OPENWEATHERMAP_API_KEY=\"your-key\"` to .env to enable One Call API 4.0 daily weather."
+                )
+            else:
+                max_horizon_date = (now_utc + timedelta(days=DAILY_WEATHER_HORIZON_DAYS)).date()
+                eligible_missing: list[date] = []
+                for d_obj in missing_dates:
+                    if d_obj > max_horizon_date:
+                        warnings.append(
+                            f"Race date {d_obj.isoformat()} is beyond OpenWeatherMap One Call 4.0's "
+                            f"{DAILY_WEATHER_HORIZON_DAYS}-day daily outlook horizon; skipped (0 API calls)."
+                        )
+                    else:
+                        eligible_missing.append(d_obj)
+
+                clusters = _cluster_dates_into_1day_windows(eligible_missing, max_span=OWM_1DAY_MAX_CNT)
+                auth_failed = False
+                for cluster in clusters:
+                    if auth_failed:
+                        break
+                    if ledger and not ledger.can_spend(now_utc, 1):
+                        warn_msg = (
+                            f"OpenWeatherMap daily call limit reached ({ledger.used_today(now_utc)}/{daily_limit} UTC calls used today). "
+                            "Skipped live daily weather fetch to protect quota."
+                        )
+                        if warn_msg not in warnings:
+                            warnings.append(warn_msg)
+                        for d_obj in cluster:
+                            cpath = self._daily_agg_cache_path(regatta_dir, d_obj.isoformat())
+                            stale_node, stale_tz, _ = self._try_load_cached_daily_node(
+                                cpath,
+                                latitude=latitude,
+                                longitude=longitude,
+                                now_utc=now_utc,
+                                allow_stale=True,
+                            )
+                            if stale_node is not None:
+                                node_by_date[d_obj.isoformat()] = stale_node
+                                if stale_tz:
+                                    effective_tz_name = stale_tz
+                                cache_hits += 1
+                        continue
+
+                    start_dt_utc = datetime(cluster[0].year, cluster[0].month, cluster[0].day, 0, 0, tzinfo=timezone.utc)
+                    span_cnt = min(OWM_1DAY_MAX_CNT, (cluster[-1] - cluster[0]).days + 1)
+                    params = {
+                        "lat": round(latitude, 5),
+                        "lon": round(longitude, 5),
+                        "start": int(start_dt_utc.timestamp()),
+                        "cnt": span_cnt,
+                        "units": "metric",
+                        "appid": api_key,
+                    }
+                    try:
+                        raw_page = self._http_get_json(
+                            OWM_TIMELINE_1DAY_URL,
+                            params=params,
+                            api_key=api_key,
+                            api_label="One Call API 4.0",
+                        )
+                        calls_made += 1
+                        if ledger:
+                            ledger.record_call(now_utc, "daily")
+                        sanitized = sanitize_raw_page(raw_page)
+                        api_tz = str(sanitized.get("timezone") or "").strip()
+                        if api_tz:
+                            effective_tz_name = api_tz
+                        wanted = {d_obj.isoformat() for d_obj in cluster}
+                        for node in sanitized.get("data") or []:
+                            if not isinstance(node, dict) or node.get("dt") is None:
+                                continue
+                            # One Call 4.0 timeline/1day `dt` is midnight UTC for the calendar date
+                            node_date = datetime.fromtimestamp(int(node["dt"]), tz=timezone.utc).date().isoformat()
+                            if node_date in wanted:
+                                node_by_date[node_date] = node
+                                cpath = self._daily_agg_cache_path(regatta_dir, node_date)
+                                if cpath is not None:
+                                    cache_record = {
+                                        "provider": "openweathermap_onecall_4.0_daily",
+                                        "fetched_at": now_utc.isoformat(),
+                                        "cache_ttl_seconds": DAILY_AGG_CACHE_TTL_SECONDS,
+                                        "request": {
+                                            "latitude": round(latitude, 6),
+                                            "longitude": round(longitude, 6),
+                                            "date": node_date,
+                                            "timezone": effective_tz_name,
+                                        },
+                                        "raw_node": node,
+                                    }
+                                    self._save_json_dict(cpath, cache_record)
+                                    cache_paths.append(str(cpath))
+                    except Exception as exc:
+                        err_text = redact_secrets(str(exc), api_key)
+                        span_lbl = (
+                            cluster[0].isoformat()
+                            if len(cluster) == 1
+                            else f"{cluster[0].isoformat()}..{cluster[-1].isoformat()}"
+                        )
+                        warnings.append(
+                            f"OpenWeatherMap One Call 4.0 daily weather request failed for {span_lbl}: {err_text}"
+                        )
+                        if "HTTP 401" in err_text or "HTTP 403" in err_text:
+                            auth_failed = True
+                            continue
+                        for d_obj in cluster:
+                            cpath = self._daily_agg_cache_path(regatta_dir, d_obj.isoformat())
+                            stale_node, stale_tz, _ = self._try_load_cached_daily_node(
+                                cpath,
+                                latitude=latitude,
+                                longitude=longitude,
+                                now_utc=now_utc,
+                                allow_stale=True,
+                            )
+                            if stale_node is not None:
+                                node_by_date[d_obj.isoformat()] = stale_node
+                                if stale_tz:
+                                    effective_tz_name = stale_tz
+                                cache_hits += 1
+
+        days_out: list[DailyAggregationDay] = []
+        for rd, d_obj in ordered_days:
+            raw_node = node_by_date.get(d_obj.isoformat())
+            if raw_node is None:
+                continue
+            days_out.append(
+                parse_owm_daily_node(
+                    raw_node,
+                    date_str=rd.date,
+                    day_number=rd.day_number,
+                    day_of_week=rd.day_of_week,
+                )
+            )
+
+        if not days_out:
+            return DailyWeatherFetchResult(
+                briefing=None,
+                warnings=warnings,
+                cache_hits=cache_hits,
+                api_calls_made=calls_made,
+                daily_calls_used=ledger.used_today(now_utc) if ledger else None,
+                daily_calls_limit=daily_limit,
+                cache_paths=cache_paths,
+            )
+
+        temp_summary, wind_summary, precip_summary = summarize_daily_weather(days_out)
+        if calls_made == 0 and cache_hits > 0:
+            avail_note = (
+                f"Loaded {len(days_out)} race day(s) from local daily weather cache (<= 24h TTL, 0 API calls)."
+            )
+        elif cache_hits > 0:
+            avail_note = (
+                f"Loaded {cache_hits} cached day(s) and fetched remaining days in {calls_made} call(s) from "
+                "OpenWeatherMap One Call API 4.0 (timeline/1day)."
+            )
+        else:
+            avail_note = (
+                f"Fetched {len(days_out)} race day(s) in {calls_made} call(s) from "
+                "OpenWeatherMap One Call API 4.0 (timeline/1day)."
+            )
+
+        briefing = DailyWeatherBriefing(
+            provider="openweathermap_onecall_4.0_daily",
+            fetched_at=now_local.isoformat(),
+            latitude=round(latitude, 6),
+            longitude=round(longitude, 6),
+            timezone=effective_tz_name,
+            temp_summary_f=temp_summary,
+            wind_summary_kts=wind_summary,
+            precip_summary=precip_summary,
+            days=days_out,
+            availability_note=avail_note,
+        )
+        return DailyWeatherFetchResult(
+            briefing=briefing,
+            warnings=warnings,
+            cache_hits=cache_hits,
+            api_calls_made=calls_made,
+            daily_calls_used=ledger.used_today(now_utc) if ledger else None,
+            daily_calls_limit=daily_limit,
+            cache_paths=cache_paths,
         )

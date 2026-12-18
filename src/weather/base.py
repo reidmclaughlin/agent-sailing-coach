@@ -9,7 +9,13 @@ from zoneinfo import ZoneInfo
 from pydantic import BaseModel, Field
 
 from src.briefing.scheduler import BriefingRequest
-from src.models.briefing import RaceDaySchedule, WeatherBriefing, WeatherTimelineStep
+from src.models.briefing import (
+    DailyAggregationDay,
+    DailyWeatherBriefing,
+    RaceDaySchedule,
+    WeatherBriefing,
+    WeatherTimelineStep,
+)
 
 WeatherTimelineResolution = Literal["15min", "1h"]
 
@@ -21,6 +27,7 @@ FALLBACK_START_HOUR = 8
 FALLBACK_END_HOUR = 18
 FORECAST_HORIZON_HOURS = 48
 END_OF_DAY_LOOKAHEAD_HOURS = 48
+DAILY_WEATHER_HORIZON_DAYS = 540  # ~1.5 years supported by One Call API 4.0 timeline/1day
 
 _COMPASS_16 = (
     "N",
@@ -54,6 +61,26 @@ def ms_to_knots(speed_ms: float) -> float:
 def c_to_f(temp_c: float) -> float:
     """Convert Celsius to Fahrenheit rounded to 1 decimal place."""
     return round(float(temp_c) * 9.0 / 5.0 + 32.0, 1)
+
+
+def kelvin_to_c(temp_k: float) -> float:
+    """Convert Kelvin to Celsius rounded to 1 decimal place."""
+    return round(float(temp_k) - 273.15, 1)
+
+
+def kelvin_to_f(temp_k: float) -> float:
+    """Convert Kelvin to Fahrenheit rounded to 1 decimal place."""
+    return c_to_f(float(temp_k) - 273.15)
+
+
+def kelvin_delta_to_f(delta_k: float) -> float:
+    """Convert a Kelvin/Celsius temperature delta (e.g., standard deviation) to Fahrenheit delta."""
+    return round(float(delta_k) * 9.0 / 5.0, 1)
+
+
+def mm_to_inches(mm: float) -> float:
+    """Convert millimeters to inches rounded to 2 decimal places."""
+    return round(float(mm) / 25.4, 2)
 
 
 def meters_to_nm(meters: float) -> float:
@@ -352,6 +379,70 @@ def summarize_timeline_metrics(
     return wind_range, dominant_dir, temp_range, min_vis
 
 
+def summarize_daily_weather(
+    days: list[DailyAggregationDay],
+) -> tuple[str, str, str]:
+    """Compute deterministic (temp_summary_f, wind_summary_kts, precip_summary) across regatta days."""
+    if not days:
+        return "", "", ""
+
+    # Temperature summary
+    lows = [d.temp_min_f for d in days if d.temp_min_f is not None]
+    highs = [d.temp_max_f for d in days if d.temp_max_f is not None]
+    day_temps = [d.temp_day_f for d in days if d.temp_day_f is not None]
+
+    temp_summary = ""
+    if lows and highs:
+        lo_t, hi_t = min(lows), max(highs)
+        temp_summary = f"{lo_t:.0f}°F–{hi_t:.0f}°F" if round(lo_t) != round(hi_t) else f"{lo_t:.0f}°F"
+        if day_temps:
+            temp_summary += f" (day avg {sum(day_temps) / len(day_temps):.0f}°F)"
+    elif day_temps:
+        lo_d, hi_d = min(day_temps), max(day_temps)
+        temp_summary = f"{lo_d:.0f}°F–{hi_d:.0f}°F" if round(lo_d) != round(hi_d) else f"{lo_d:.0f}°F"
+
+    # Wind summary (knots)
+    w_speeds = [d.wind_speed_kts for d in days if d.wind_speed_kts is not None]
+    w_gusts = [d.wind_gust_kts for d in days if d.wind_gust_kts is not None]
+
+    wind_summary = ""
+    if w_speeds:
+        min_w, max_w = min(w_speeds), max(w_speeds)
+        wind_summary = f"{min_w:.1f}–{max_w:.1f} kt" if round(min_w, 1) != round(max_w, 1) else f"{min_w:.1f} kt"
+        if w_gusts and max(w_gusts) > max_w:
+            wind_summary += f" (gusts to {max(w_gusts):.1f} kt)"
+
+    # Precipitation summary (mm & in)
+    p_vals = [d.precip_mm for d in days]
+    total_mm = round(sum(p_vals), 2)
+    max_mm = max(p_vals) if p_vals else 0.0
+    wet_days = sum(1 for v in p_vals if v > 0.0)
+
+    if total_mm <= 0.0:
+        precip_summary = "Dry (0.0 mm)"
+    elif len(days) == 1:
+        precip_summary = f"{total_mm:.1f} mm ({mm_to_inches(total_mm):.2f} in)"
+    else:
+        precip_summary = (
+            f"{total_mm:.1f} mm ({mm_to_inches(total_mm):.2f} in) total "
+            f"({wet_days}/{len(days)} wet day{'s' if wet_days != 1 else ''}, max {max_mm:.1f} mm)"
+        )
+
+    return temp_summary, wind_summary, precip_summary
+
+
+class DailyWeatherFetchResult(BaseModel):
+    """Structured output returned by a daily aggregation weather fetch."""
+
+    briefing: DailyWeatherBriefing | None = None
+    warnings: list[str] = Field(default_factory=list)
+    cache_hits: int = 0
+    api_calls_made: int = 0
+    daily_calls_used: int | None = None
+    daily_calls_limit: int | None = None
+    cache_paths: list[str] = Field(default_factory=list)
+
+
 class WeatherFetchResult(BaseModel):
     """Structured output returned by a WeatherProvider implementation."""
 
@@ -385,3 +476,20 @@ class WeatherProvider(ABC):
         as_of: datetime | None = None,
     ) -> WeatherFetchResult:
         """Fetch and normalize a race-day weather forecast with local caching."""
+
+    def fetch_daily_regatta_weather(
+        self,
+        *,
+        latitude: float,
+        longitude: float,
+        race_days: list[RaceDaySchedule],
+        timezone_name: str = "America/New_York",
+        regatta_dir: Path | None = None,
+        refresh: bool = False,
+        as_of: datetime | None = None,
+    ) -> DailyWeatherFetchResult:
+        """Optional hook for fetching daily aggregated weather for all scheduled regatta days."""
+        return DailyWeatherFetchResult(
+            briefing=None,
+            warnings=[f"Weather provider '{self.provider_name}' does not support daily aggregation weather."],
+        )

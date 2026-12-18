@@ -29,9 +29,14 @@ from src.tools.documents import (
     convert_text_or_html_to_markdown,
     write_regatta_manifest,
 )
-from src.tools.fleet import parse_yachtscoring_scratch_sheet_html
+from src.tools.fleet import (
+    _merge_equivalent_divisions,
+    _pick_preferred_division_label,
+    parse_yachtscoring_scratch_sheet_html,
+)
 from src.tools.results import (
     PROJECT_ROOT,
+    _normalize_class_key,
     load_results_from_directory,
     parse_results_csv_file,
     parse_results_html_file,
@@ -231,11 +236,13 @@ def _parse_fleet_csv_file(
     headers = [h.strip().lower() for h in raw_rows[0]]
     col_map: dict[str, int] = {}
     for idx, h in enumerate(headers):
-        if h in ("division", "class", "fleet", "section", "class/division"):
+        if ("class" in h or "division" in h or "fleet" in h or h == "section") and "rating" not in h:
             col_map["division"] = idx
         elif "sail" in h:
             col_map["sail_number"] = idx
-        elif "yacht name" in h or "boat name" in h or h == "boat":
+        elif "bow" in h:
+            col_map.setdefault("bow_number", idx)
+        elif "yacht name" in h or "boat name" in h or h in ("boat", "yacht"):
             col_map["boat_name"] = idx
         elif "owner" in h or "skipper" in h or "helm" in h:
             col_map["owner_skipper"] = idx
@@ -250,8 +257,22 @@ def _parse_fleet_csv_file(
         elif "rating" in h or "phrf" in h or "aph" in h or "orc" in h:
             col_map["rating"] = idx
 
-    default_div = regatta.boat_class or csv_path.stem.replace("_", " ").strip() or "All Entries"
+    has_boat_type_values = (
+        "boat_type" in col_map
+        and any(
+            col_map["boat_type"] < len(r) and r[col_map["boat_type"]].strip()
+            for r in raw_rows[1:]
+        )
+    )
+    if "division" not in col_map and has_boat_type_values:
+        # Multi-class CSV with only a Boat Type column: keep under "All Entries" so
+        # class filtering matches boat_type rather than mislabeling every boat as regatta.boat_class.
+        default_div = "All Entries"
+    else:
+        default_div = regatta.boat_class or csv_path.stem.replace("_", " ").strip() or "All Entries"
+
     div_entries: dict[str, list[BoatEntry]] = {}
+    div_labels: dict[str, str] = {}
 
     for row in raw_rows[1:]:
         def _get(key: str) -> str:
@@ -259,28 +280,31 @@ def _parse_fleet_csv_file(
             return row[i].strip() if (i is not None and i < len(row)) else ""
 
         boat_name = _get("boat_name")
-        sail_no = _get("sail_number")
+        sail_no = _get("sail_number") or _get("bow_number")
         skipper = _get("owner_skipper")
         if not (boat_name or sail_no or skipper):
             continue
 
-        div_name = _get("division") or default_div
-        div_entries.setdefault(div_name, []).append(
+        raw_div = _get("division")
+        div_name = raw_div or default_div
+        div_key = _normalize_class_key(div_name) or div_name.strip().lower()
+        div_labels[div_key] = _pick_preferred_division_label(div_labels.get(div_key, ""), div_name)
+        div_entries.setdefault(div_key, []).append(
             BoatEntry(
                 sail_number=sail_no,
                 boat_name=boat_name,
                 owner_skipper=skipper,
                 yacht_club=_get("yacht_club"),
                 home_port=_get("home_port"),
-                boat_type=_get("boat_type"),
+                boat_type=_get("boat_type") or raw_div,
                 length=_get("length"),
                 rating=_get("rating"),
             )
         )
 
     divisions = [
-        FleetDivisionEntries(division=d, boats_count=len(entries), entries=entries)
-        for d, entries in div_entries.items()
+        FleetDivisionEntries(division=div_labels[k], boats_count=len(entries), entries=entries)
+        for k, entries in div_entries.items()
         if entries
     ]
     if not divisions:
@@ -683,7 +707,7 @@ class ManualProvider(RegattaProvider):
             scratch_sheet_url=scratch_url,
             extracted_at=datetime.now().astimezone().isoformat(),
             starting_sequence=starting_seq,
-            divisions=all_divisions,
+            divisions=_merge_equivalent_divisions(all_divisions),
             warnings=warnings,
         )
         regatta_dir.mkdir(parents=True, exist_ok=True)

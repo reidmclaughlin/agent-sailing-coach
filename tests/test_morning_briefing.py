@@ -55,6 +55,7 @@ from src.render.briefing_renderer import (
     write_master_hub,
 )
 from src.tools.coordinates import (
+    _build_geocode_fallback_queries,
     extract_coordinates_from_text,
     geocode_venue,
     parse_ddm_to_decimal,
@@ -156,6 +157,136 @@ def test_geocode_venue_with_mock_http_and_cache(tmp_path: Path):
         v2 = geocode_venue("Annapolis Yacht Club, Annapolis, MD", cache_path=cache_path, http_client=client)
         assert v2.latitude == v1.latitude
         assert calls["count"] == 1
+
+
+def test_geocode_venue_progressive_fallback_and_offline_cache(tmp_path: Path):
+    verbose_query = (
+        "Sarasota Sailing Squadron, City of Sarasota, Sarasota County, Florida, 34236, United States"
+    )
+    candidates = _build_geocode_fallback_queries(verbose_query, allow_broad_fallback=True)
+    assert candidates == [
+        verbose_query,
+        "Sarasota Sailing Squadron, Sarasota, Florida",
+        "Sarasota Sailing Squadron, Florida",
+        "Sarasota, Florida",
+    ]
+    # Narrow landmark mode must NOT drop the leading POI name to city/state
+    narrow_candidates = _build_geocode_fallback_queries(verbose_query, allow_broad_fallback=False)
+    assert "Sarasota, Florida" not in narrow_candidates
+    assert narrow_candidates[-1] == "Sarasota Sailing Squadron, Florida"
+
+    # Never collapse a 2-part city/state query down to a bare state
+    assert _build_geocode_fallback_queries("Sarasota, Florida", allow_broad_fallback=True) == [
+        "Sarasota, Florida"
+    ]
+
+    # Street-address preservation
+    addr_candidates = _build_geocode_fallback_queries(
+        "Sarasota Sailing Squadron, 1717 Ken Thompson Pkwy, Sarasota, FL 34236",
+        allow_broad_fallback=True,
+    )
+    assert "1717 Ken Thompson Pkwy, Sarasota, FL" in addr_candidates
+    assert "Sarasota, FL" in addr_candidates
+
+    # Mock Nominatim returning [] for verbose/POI queries and a hit on "Sarasota, Florida"
+    seen_queries: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        q = request.url.params.get("q", "")
+        seen_queries.append(q)
+        if q == "Sarasota, Florida":
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "lat": "27.336581",
+                        "lon": "-82.530855",
+                        "display_name": "Sarasota, Sarasota County, Florida, United States",
+                    }
+                ],
+            )
+        return httpx.Response(200, json=[])
+
+    cache_path = tmp_path / ".geocode_cache.json"
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        # Strict landmark mode must remain unresolved instead of snapping to city center
+        strict = geocode_venue(
+            verbose_query,
+            cache_path=cache_path,
+            http_client=client,
+            allow_broad_fallback=False,
+        )
+        assert strict.coordinate_source == "unresolved"
+
+        # Default venue mode falls back to "Sarasota, Florida" and caches both keys
+        seen_queries.clear()
+        v1 = geocode_venue(verbose_query, cache_path=cache_path, http_client=client)
+        assert v1.coordinate_source == "geocoded"
+        assert v1.latitude == pytest.approx(27.336581, abs=1e-6)
+        assert v1.longitude == pytest.approx(-82.530855, abs=1e-6)
+        assert seen_queries[-1] == "Sarasota, Florida"
+
+        # Second call with the exact same verbose query hits cache immediately (0 HTTP calls)
+        seen_queries.clear()
+        v2 = geocode_venue(verbose_query, cache_path=cache_path, http_client=client)
+        assert v2.latitude == v1.latitude
+        assert seen_queries == []
+
+    # Offline fallback: if HTTP fails on a new verbose query, still resolve from cached "sarasota, florida"
+    offline_calls = {"count": 0}
+
+    def offline_handler(request: httpx.Request) -> httpx.Response:
+        offline_calls["count"] += 1
+        raise httpx.ConnectError("offline")
+
+    new_verbose = "Another Club, City of Sarasota, Sarasota County, Florida, 34236, United States"
+    with httpx.Client(transport=httpx.MockTransport(offline_handler)) as offline_client:
+        v_offline = geocode_venue(new_verbose, cache_path=cache_path, http_client=offline_client)
+        assert v_offline.coordinate_source == "geocoded"
+        assert v_offline.latitude == pytest.approx(27.336581, abs=1e-6)
+        # Only 1 failed HTTP attempt before falling back to local cache
+        assert offline_calls["count"] == 1
+        # Must NOT cache under the unverified verbose key after a transport error
+        saved_cache = json.loads(cache_path.read_text(encoding="utf-8"))
+        assert new_verbose.lower() not in saved_cache
+
+
+def test_resolve_venue_coordinates_clears_stale_failure_warnings(tmp_path: Path, monkeypatch):
+    from src.agent.briefing_agent import BriefingToolContext
+
+    regatta = RegattaInput(
+        regatta_id="2027-viper-winter-series-1",
+        name="2027 Viper Winter Series 1",
+        provider="manual",
+    )
+    regatta_dir = tmp_path / "2027-viper-winter-series-1"
+    regatta_dir.mkdir()
+    ctx = BriefingToolContext(
+        regatta=regatta,
+        provider=get_provider("manual"),
+        regatta_dir=regatta_dir,
+        progress=ProgressReporter(quiet=True),
+    )
+
+    def fake_geocode(query: str, cache_path=None, http_client=None, **kwargs):
+        if "Unknown" in query:
+            return VenueLocation(venue_name=query, city_region=query, coordinate_source="unresolved")
+        return VenueLocation(
+            venue_name=query,
+            city_region="Sarasota, Sarasota County, Florida, United States",
+            latitude=27.336581,
+            longitude=-82.530855,
+            coordinate_source="geocoded",
+        )
+
+    monkeypatch.setattr("src.agent.briefing_agent.geocode_venue", fake_geocode)
+
+    ctx.resolve_venue_coordinates("Unknown Yacht Club")
+    assert any("Could not resolve decimal coordinates" in w for w in ctx.warnings)
+
+    ctx.resolve_venue_coordinates("Sarasota, Florida")
+    assert ctx._resolved_coords == (27.336581, -82.530855)
+    assert not any("Could not resolve decimal coordinates" in w for w in ctx.warnings)
 
 
 def test_parse_race_extract_markdown_and_filtering(tmp_path: Path):
@@ -751,6 +882,142 @@ def test_scratch_sheet_parsing_and_class_filtering():
     assert filtered["starting_sequence_for_class"][0]["start_number"] == "2"
     assert len(filtered["highlighted_boat_entries"]) == 1
     assert filtered["highlighted_boat_entries"][0]["boat_name"] == "Patriot"
+    assert filtered["highlighted_boat_entries"][0]["sail_number"] == "USA 242"
+    assert [e["sail_number"] for e in filtered["divisions"][0]["entries"]] == ["251", "USA 242"]
+
+
+def test_scratch_sheet_mixed_one_design_class_filtering():
+    html = """
+    <html><body>
+      <table>
+        <tr>
+          <th></th><th>Bow</th><th>Sail Number</th><th>Yacht Name</th>
+          <th>Owner/Skipper</th><th>Yacht Club</th><th>Home Port</th>
+          <th>Yacht Type</th><th>Length</th><th>Rating</th>
+        </tr>
+        <tr><td colspan="10">Racing Area: Block Island Race Week</td></tr>
+        <tr><td>ORC W/L</td><td>APH</td></tr>
+        <tr><td>1.</td><td></td><td>USA 111</td><td>Pravda 2</td><td>Edward Kaye</td><td>EYC</td><td>Marblehead, MA</td><td>J 111</td><td>36.5 Ft</td><td></td></tr>
+        <tr><td>One Design</td><td>Rating</td></tr>
+        <tr><td>1.</td><td></td><td>USA 98</td><td>Arbitrade</td><td>Bruce Stone</td><td>StFYC</td><td>Reno, NV</td><td>J/105</td><td>34.5 Ft</td><td></td></tr>
+        <tr><td>2.</td><td></td><td>USA 629</td><td>Kestrel</td><td>Chuck McCarthy</td><td>HHC</td><td>Manhasset, NY</td><td>J 105</td><td>34.5 Ft</td><td></td></tr>
+        <tr><td>3.</td><td></td><td>USA 67</td><td>MAYHEM</td><td>Doug Stryker</td><td>EYC / AYC</td><td>Crownsville, MD</td><td>J105</td><td>34.5 Ft</td><td></td></tr>
+        <tr><td>4.</td><td>12</td><td></td><td>BowOnly105</td><td>Test Skipper</td><td>AYC</td><td>Annapolis, MD</td><td>J/105</td><td>34.5 Ft</td><td></td></tr>
+        <tr><td>5.</td><td></td><td>USA 303</td><td>Velvet Hammer</td><td>Kristen &amp; Brian Robinson</td><td>AYC &amp; EYC</td><td>Annapolis, MD</td><td>J/105</td><td>34.5 Ft</td><td></td></tr>
+        <tr><td>6.</td><td></td><td>USA 44007</td><td>Beagle</td><td>Willets Meyer</td><td>NYYC</td><td>Oyster Bay, NY</td><td>J/44</td><td>44.9 Ft</td><td></td></tr>
+        <tr><td>7.</td><td></td><td>USA 16</td><td>Fireball</td><td>Bill Baxter</td><td>RYC</td><td>Stamford, CT</td><td>J/111</td><td>36.5 Ft</td><td></td></tr>
+      </table>
+    </body></html>
+    """
+    fleet = parse_yachtscoring_scratch_sheet_html(
+        html, "2027-BIRW", "https://www.yachtscoring.com/emenu/50901"
+    )
+    assert len(fleet.divisions) == 2
+    od_div = next(d for d in fleet.divisions if d.division == "One Design")
+    assert od_div.boats_count == 7
+    # Sail Number takes precedence over empty Bow, with Bow fallback when Sail Number is blank
+    sail_by_boat = {e.boat_name: e.sail_number for e in od_div.entries}
+    assert sail_by_boat["Velvet Hammer"] == "USA 303"
+    assert sail_by_boat["BowOnly105"] == "12"
+
+    # Filtering for J/105 extracts all J/105 spellings (J/105, J 105, J105) from One Design
+    j105 = filter_fleet_entries_for_briefing(fleet, division_filter="J/105", boat_name="Velvet Hammer")
+    assert j105["warnings"] == []
+    assert j105["total_regatta_boats"] == 8
+    assert len(j105["divisions"]) == 1
+    assert j105["divisions"][0]["division"] == "One Design — J/105"
+    assert j105["divisions"][0]["boats_count"] == 5
+    assert [e["boat_name"] for e in j105["divisions"][0]["entries"]] == [
+        "Arbitrade",
+        "Kestrel",
+        "MAYHEM",
+        "BowOnly105",
+        "Velvet Hammer",
+    ]
+    assert len(j105["highlighted_boat_entries"]) == 1
+    assert j105["highlighted_boat_entries"][0]["sail_number"] == "USA 303"
+
+    # Multi-division boat_type disambiguation: prefers One Design over ORC W/L when no boat_name
+    j111_od = filter_fleet_entries_for_briefing(fleet, division_filter="J/111")
+    assert len(j111_od["divisions"]) == 1
+    assert j111_od["divisions"][0]["division"] == "One Design — J/111"
+    assert [e["boat_name"] for e in j111_od["divisions"][0]["entries"]] == ["Fireball"]
+
+    # When boat_name is in ORC W/L, picks the division containing that boat
+    j111_orc = filter_fleet_entries_for_briefing(fleet, division_filter="J/111", boat_name="Pravda 2")
+    assert len(j111_orc["divisions"]) == 1
+    assert j111_orc["divisions"][0]["division"] == "ORC W/L — J/111"
+    assert [e["boat_name"] for e in j111_orc["divisions"][0]["entries"]] == ["Pravda 2"]
+
+    # Numeric prefix collision protection: J/10 must not match J/105
+    j10 = filter_fleet_entries_for_briefing(fleet, division_filter="J/10")
+    assert j10["divisions"] == []
+    assert j10["warnings"]
+
+
+def test_flat_html_table_narrow_and_mixed_class_spellings():
+    from src.models.briefing import BoatEntry, FleetDivisionEntries, FleetEntriesResult
+
+    # 3-column flat HTML table with no rank prefix and mixed J/105 spellings
+    narrow_html = """
+    <html><body>
+      <table>
+        <tr><th>Sail Number</th><th>Boat Name</th><th>Class</th></tr>
+        <tr><td>USA 98</td><td>Arbitrade</td><td>J105</td></tr>
+        <tr><td>USA 629</td><td>Kestrel</td><td>J 105</td></tr>
+        <tr><td>USA 303</td><td>Velvet Hammer</td><td>J/105</td></tr>
+        <tr><td>USA 44007</td><td>Beagle</td><td>J/44</td></tr>
+      </table>
+    </body></html>
+    """
+    fleet = parse_yachtscoring_scratch_sheet_html(narrow_html, "flat-html", "https://example.org/entries")
+    assert len(fleet.divisions) == 2
+    j105_div = next(d for d in fleet.divisions if d.division == "J/105")
+    assert j105_div.boats_count == 3
+    assert [e.boat_name for e in j105_div.entries] == ["Arbitrade", "Kestrel", "Velvet Hammer"]
+    assert [e.sail_number for e in j105_div.entries] == ["USA 98", "USA 629", "USA 303"]
+
+    filtered = filter_fleet_entries_for_briefing(fleet, division_filter="J/105", boat_name="Velvet Hammer")
+    assert len(filtered["divisions"]) == 1
+    assert filtered["divisions"][0]["division"] == "J/105"
+    assert filtered["divisions"][0]["boats_count"] == 3
+    assert len(filtered["highlighted_boat_entries"]) == 1
+
+    # 2-column compact flat HTML table ('Boat' | 'Class')
+    two_col_html = """
+    <html><body>
+      <table>
+        <tr><th>Boat</th><th>Class</th></tr>
+        <tr><td>Velvet Hammer</td><td>J/105</td></tr>
+        <tr><td>MAYHEM</td><td>J105</td></tr>
+      </table>
+    </body></html>
+    """
+    fleet2 = parse_yachtscoring_scratch_sheet_html(two_col_html, "flat-2col", "https://example.org/2col")
+    assert len(fleet2.divisions) == 1
+    assert fleet2.divisions[0].division == "J/105"
+    assert fleet2.divisions[0].boats_count == 2
+
+    # Pre-built FleetEntriesResult (e.g., from JSON) with split equivalent divisions merges them on filter,
+    # while distinct divisions (ORC 1, ORC 2) stay separate.
+    unmerged = FleetEntriesResult(
+        regatta_id="json-test",
+        provider="manual",
+        divisions=[
+            FleetDivisionEntries(division="J105", boats_count=1, entries=[BoatEntry(boat_name="MAYHEM")]),
+            FleetDivisionEntries(division="J/105", boats_count=1, entries=[BoatEntry(boat_name="Velvet Hammer")]),
+            FleetDivisionEntries(division="J 105", boats_count=1, entries=[BoatEntry(boat_name="Kestrel")]),
+            FleetDivisionEntries(division="ORC 1", boats_count=1, entries=[BoatEntry(boat_name="Moxie")]),
+            FleetDivisionEntries(division="ORC 2", boats_count=1, entries=[BoatEntry(boat_name="Aremorica")]),
+        ],
+    )
+    merged_j105 = filter_fleet_entries_for_briefing(unmerged, division_filter="J/105")
+    assert len(merged_j105["divisions"]) == 1
+    assert merged_j105["divisions"][0]["division"] == "J/105"
+    assert merged_j105["divisions"][0]["boats_count"] == 3
+
+    orc_both = filter_fleet_entries_for_briefing(unmerged, division_filter="ORC")
+    assert [d["division"] for d in orc_both["divisions"]] == ["ORC 1", "ORC 2"]
 
 
 def test_discover_extra_event_documents_and_render_course_diagrams(tmp_path: Path):

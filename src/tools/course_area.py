@@ -914,7 +914,12 @@ def resolve_course_area(
             # Fallback: geocode named landmark (e.g., 'Naval Academy Bridge, Annapolis, Maryland')
             if anchor_lat is None or anchor_lon is None:
                 q_str = f"{pm.offset_anchor}, {short_city}" if short_city else pm.offset_anchor
-                geo = geocode_venue(q_str, cache_path=geocode_cache, http_client=http_client)
+                geo = geocode_venue(
+                    q_str,
+                    cache_path=geocode_cache,
+                    http_client=http_client,
+                    allow_broad_fallback=False,
+                )
                 if geo.latitude is not None and geo.longitude is not None:
                     if _haversine_nm(venue_lat, venue_lon, geo.latitude, geo.longitude) <= 8.0:
                         anchor_lat = geo.latitude

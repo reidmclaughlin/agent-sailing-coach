@@ -101,6 +101,7 @@ class ModelEvaluationResult:
     summary: ModeledCurrentFieldSummary
     basis: SolvedHydraulicBasis
     snapshots: list[EvaluatedSnapshotField]
+    course_area: CourseAreaSpec | None = None
 
 
 def _extract_main_connected_wet_mask(
@@ -796,6 +797,104 @@ def _auto_probe_zones(grid: BathymetryGrid, wet_mask: np.ndarray) -> list[Course
     return zones
 
 
+def _recenter_fallback_bbox_over_water(
+    course_area: CourseAreaSpec,
+    initial_grid: BathymetryGrid,
+    *,
+    target_max_px: int,
+    cache_dir: Path,
+    http_client: httpx.Client | None,
+    as_of: datetime | None,
+    warnings: list[str],
+    min_wet_fraction: float = 0.52,
+    max_shift_nm: float = 2.5,
+) -> tuple[BathymetryGrid, CourseAreaSpec]:
+    """When a `venue_fallback` box lands mostly on land (e.g., shoreline yacht club geocoded inland),
+    automatically shift the bounding box toward the navigable water centroid so the chart frames the sailing area."""
+    best_grid = initial_grid
+    best_area = course_area
+
+    def _wet_fraction(g: BathymetryGrid) -> float:
+        return float(np.count_nonzero(g.depth_m >= 0.5)) / float(max(1, g.depth_m.size))
+
+    best_frac = _wet_fraction(best_grid)
+    if best_frac >= min_wet_fraction:
+        return best_grid, best_area
+
+    orig_lat = 0.5 * (course_area.min_lat + course_area.max_lat)
+    orig_lon = 0.5 * (course_area.min_lon + course_area.max_lon)
+    half_lat = 0.5 * (course_area.max_lat - course_area.min_lat)
+    half_lon = 0.5 * (course_area.max_lon - course_area.min_lon)
+    cos_lat = max(0.2, math.cos(math.radians(orig_lat)))
+    max_dlat = max_shift_nm / 60.0
+    max_dlon = max_shift_nm / (60.0 * cos_lat)
+
+    cur_grid = best_grid
+    cur_area = best_area
+
+    for _attempt in range(2):
+        nav_mask = cur_grid.depth_m >= 1.0
+        if np.count_nonzero(nav_mask) < 25:
+            nav_mask = cur_grid.depth_m >= MIN_WET_DEPTH_M
+        if np.count_nonzero(nav_mask) < 10:
+            break
+
+        rc = np.argwhere(nav_mask)
+        mean_r = float(np.mean(rc[:, 0]))
+        mean_c = float(np.mean(rc[:, 1]))
+        water_lat, water_lon = cur_grid.rc_to_lat_lon(mean_r, mean_c)
+
+        cur_lat = 0.5 * (cur_area.min_lat + cur_area.max_lat)
+        cur_lon = 0.5 * (cur_area.min_lon + cur_area.max_lon)
+
+        # Shift past the partial water centroid (1.45x) so the full bay/channel slides into view
+        dlat = (water_lat - cur_lat) * 1.45
+        dlon = (water_lon - cur_lon) * 1.45
+        if abs(dlat) < 0.002 and abs(dlon) < 0.002:
+            break
+
+        new_lat = max(orig_lat - max_dlat, min(orig_lat + max_dlat, cur_lat + dlat))
+        new_lon = max(orig_lon - max_dlon, min(orig_lon + max_dlon, cur_lon + dlon))
+        if abs(new_lat - cur_lat) < 0.001 and abs(new_lon - cur_lon) < 0.001:
+            break
+
+        cand_area = cur_area.model_copy(
+            update={
+                "min_lat": round(new_lat - half_lat, 6),
+                "max_lat": round(new_lat + half_lat, 6),
+                "min_lon": round(new_lon - half_lon, 6),
+                "max_lon": round(new_lon + half_lon, 6),
+            }
+        )
+        cand_grid = fetch_bathymetry_dem(
+            cand_area.min_lon,
+            cand_area.min_lat,
+            cand_area.max_lon,
+            cand_area.max_lat,
+            target_max_px=target_max_px,
+            cache_dir=cache_dir,
+            http_client=http_client,
+            as_of=as_of,
+            warnings=warnings,
+        )
+        if cand_grid is None:
+            break
+
+        cand_frac = _wet_fraction(cand_grid)
+        cur_grid = cand_grid
+        cur_area = cand_area
+        if cand_frac > best_frac + 0.03:
+            best_frac = cand_frac
+            best_grid = cand_grid
+            best_area = cand_area
+            if best_frac >= min_wet_fraction:
+                break
+        else:
+            break
+
+    return best_grid, best_area
+
+
 def evaluate_race_window_currents(
     course_area: CourseAreaSpec,
     *,
@@ -817,11 +916,12 @@ def evaluate_race_window_currents(
     warnings: list[str] = list(course_area.warnings)
     eff_cache = cache_dir or DEFAULT_DEM_CACHE_DIR
 
+    eff_area = course_area
     grid = preloaded_grid or fetch_bathymetry_dem(
-        course_area.min_lon,
-        course_area.min_lat,
-        course_area.max_lon,
-        course_area.max_lat,
+        eff_area.min_lon,
+        eff_area.min_lat,
+        eff_area.max_lon,
+        eff_area.max_lat,
         target_max_px=target_max_px,
         cache_dir=eff_cache,
         http_client=http_client,
@@ -831,9 +931,21 @@ def evaluate_race_window_currents(
     if grid is None:
         return None
 
+    # For mark-free venue_fallback domains, shift the frame over navigable water if >48% is dry land
+    if preloaded_grid is None and eff_area.bbox_source == "venue_fallback":
+        grid, eff_area = _recenter_fallback_bbox_over_water(
+            eff_area,
+            grid,
+            target_max_px=target_max_px,
+            cache_dir=eff_cache,
+            http_client=http_client,
+            as_of=as_of,
+            warnings=warnings,
+        )
+
     basis = solve_or_load_hydraulic_basis(
         grid,
-        course_area,
+        eff_area,
         bay_station_lat_lon=bay_station_lat_lon,
         cache_dir=eff_cache,
         http_client=http_client,
@@ -1063,4 +1175,4 @@ def evaluate_race_window_currents(
         warnings=warnings,
     )
 
-    return ModelEvaluationResult(summary=summary, basis=basis, snapshots=snapshots)
+    return ModelEvaluationResult(summary=summary, basis=basis, snapshots=snapshots, course_area=eff_area)

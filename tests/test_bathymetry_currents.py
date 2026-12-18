@@ -112,6 +112,118 @@ def _synthetic_bay_series() -> BayCurrentForcingSeries:
 # 1. SI Mark Parsing & Course Area Resolution
 # ---------------------------------------------------------------------------
 
+def test_recenter_fallback_bbox_shifts_over_water(tmp_path: Path):
+    """When a venue_fallback box lands mostly on land, the model shifts toward navigable water."""
+    # Mock DEM: land everywhere east of lon -82.55, deep water (4m) everywhere west of lon -82.55
+    def _handler(request: httpx.Request) -> httpx.Response:
+        qs = dict(request.url.params)
+        min_lon, min_lat, max_lon, max_lat = [float(x) for x in qs["bbox"].split(",")]
+        cols, rows = [int(x) for x in qs["size"].split(",")]
+        lons = np.linspace(min_lon, max_lon, cols, dtype=np.float32)
+        elev = np.where(lons[None, :] < -82.55, -4.0, 5.0).astype(np.float32)
+        elev = np.broadcast_to(elev, (rows, cols)).copy()
+        return httpx.Response(200, content=_make_f32_tiff_bytes(elev), headers={"content-type": "image/tiff"})
+
+    client = httpx.Client(transport=httpx.MockTransport(_handler))
+    try:
+        # Initial box centered inland (-82.53), only ~16% water on far west edge
+        area = CourseAreaSpec(
+            area_name="Sarasota Bay",
+            min_lon=-82.56,
+            max_lon=-82.50,
+            min_lat=27.31,
+            max_lat=27.36,
+            bbox_source="venue_fallback",
+        )
+        midnight = datetime(2027, 1, 9, 0, 0, tzinfo=TZ_NY)
+        res = evaluate_race_window_currents(
+            area,
+            race_date_midnight=midnight,
+            window_start_dt=datetime(2027, 1, 9, 12, 0, tzinfo=TZ_NY),
+            window_end_dt=datetime(2027, 1, 9, 16, 0, tzinfo=TZ_NY),
+            tide_series=_synthetic_tide_series(),
+            bay_series=_synthetic_bay_series(),
+            cache_dir=tmp_path / "dem",
+            http_client=client,
+            target_max_px=60,
+        )
+        assert res is not None
+        # Shifted west so much more of the box is navigable water (< -82.55)
+        assert res.summary.bbox[0] < -82.57
+        wet_frac = res.basis.wet_cell_count / float(res.basis.grid.depth_m.size)
+        assert wet_frac >= 0.55
+    finally:
+        client.close()
+
+
+def test_subordinate_tide_station_uses_cosine_hilo_fallback(tmp_path: Path):
+    """Subordinate ('S') tide stations skip interval=6 and cosine-interpolate 3-day interval=hilo."""
+    seen_intervals: list[str] = []
+    elev_bytes = _make_f32_tiff_bytes(_synthetic_estuary_elev(40, 60))
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "stations.json" in url:
+            if "type=tidepredictions" in url:
+                return httpx.Response(200, json={"stations": [{"id": "8726083", "name": "Sarasota", "state": "FL", "lat": 27.3317, "lng": -82.545, "type": "S"}]})
+            if "type=currentpredictions" in url:
+                return httpx.Response(200, json={"stations": [{"id": "ACT8386", "name": "Golden Gate Point", "state": "FL", "lat": 27.33, "lng": -82.55, "type": "S", "currbin": 1}]})
+            if "type=currents" in url:
+                return httpx.Response(200, json={"stations": []})
+        if "datagetter" in url:
+            iv = request.url.params.get("interval", "")
+            if request.url.params.get("product") == "predictions":
+                seen_intervals.append(iv)
+                assert iv != "6", "Subordinate tide station must not query interval=6"
+                return httpx.Response(
+                    200,
+                    json={
+                        "predictions": [
+                            {"t": "2027-01-08 22:00", "v": "0.30", "type": "H"},
+                            {"t": "2027-01-09 05:00", "v": "-0.05", "type": "L"},
+                            {"t": "2027-01-09 12:30", "v": "0.35", "type": "H"},
+                            {"t": "2027-01-09 19:00", "v": "0.02", "type": "L"},
+                            {"t": "2027-01-10 01:30", "v": "0.32", "type": "H"},
+                        ]
+                    },
+                )
+            if request.url.params.get("product") == "currents_predictions":
+                return httpx.Response(
+                    200,
+                    json={
+                        "current_predictions": {
+                            "cp": [
+                                {"Time": "2027-01-09 08:00", "Type": "slack", "Velocity_Major": 0.0, "meanFloodDir": 15.0, "meanEbbDir": 195.0},
+                                {"Time": "2027-01-09 11:30", "Type": "flood", "Velocity_Major": 0.5, "meanFloodDir": 15.0, "meanEbbDir": 195.0},
+                                {"Time": "2027-01-09 15:00", "Type": "slack", "Velocity_Major": 0.0, "meanFloodDir": 15.0, "meanEbbDir": 195.0},
+                                {"Time": "2027-01-09 18:30", "Type": "ebb", "Velocity_Major": -0.5, "meanFloodDir": 15.0, "meanEbbDir": 195.0},
+                            ]
+                        }
+                    },
+                )
+        if "ImageServer/exportImage" in url:
+            return httpx.Response(200, content=elev_bytes, headers={"content-type": "image/tiff"})
+        return httpx.Response(404)
+
+    with httpx.Client(transport=httpx.MockTransport(_handler)) as client:
+        out = get_tidal_current_brief(
+            27.336,
+            -82.55,
+            race_date="2027-01-09",
+            window_start="12:00",
+            window_end="16:00",
+            cache_dir=tmp_path / "noaa",
+            dem_cache_dir=tmp_path / "dem",
+            http_client=client,
+            enable_bathymetry_model=True,
+            images_dir=tmp_path / "imgs",
+        )
+    assert out["tactical_weighting"] == "bathymetry_modeled_current"
+    assert out["modeled_currents"] is not None
+    assert all(s["tide_height_ft"] is not None for s in out["modeled_currents"]["snapshot_images"])
+    assert "6" not in seen_intervals
+
+
 def test_format_tidal_bullets_structured_and_legacy_paragraphs():
     # 1. Structured newline bullets with bold lead-in labels
     structured = (

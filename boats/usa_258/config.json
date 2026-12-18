@@ -1,0 +1,26 @@
+{
+  "boat_name": "USA 258",
+  "boat_class": "Viper 640",
+  "sail_number": "USA 258",
+  "hull_construction": "",
+  "tuning_guide": {
+    "pdf_path": "working/VIPER-TUNING-2.pdf",
+    "sailmaker": "Rondar",
+    "hull_variant": "",
+    "sail_selection_mode": "auto_by_wind",
+    "rig_gauge": "Loos Gauge",
+    "custom_notes": ""
+  },
+  "hosting": {
+    "provider": "cloudflare_pages",
+    "project_name": "viper-demo-briefings",
+    "branch": "dev",
+    "production_url": "https://viper-demo-briefings.pages.dev"
+  },
+  "sail_inventory": [
+    "All-Purpose (AP) Sails",
+    "Class Asymmetric Spinnaker"
+  ],
+  "polars_path": null,
+  "notes": ""
+}
